@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, parse, resolve } from 'node:path'
 import { resolveSources } from '../helpers/resolveSources.js'
+import { archiveIdentity, decodeRecord, encodeRecord } from './archivePaths.js'
 import { checksum } from './checksum.js'
 import { createDuplicateIndex } from './duplicateIndex.js'
 import { copyFileSafe } from './copyFileSafe.js'
@@ -123,25 +124,27 @@ async function openJournal(dest, name, format) {
     }
 }
 
-async function prepareDedup(dest) {
+async function prepareDedup(dest, archiveId) {
     const folder = await directory(join(dest, 'duplicates'))
-    const index = await createDuplicateIndex(dest)
+    const index = await createDuplicateIndex(dest, archiveId)
     const report = await openJournal(dest, 'duplicates.jsonl', 'archiver-duplicates-v1')
     const owners = new Map()
     try {
         // Only compare stored paths with generated destinations. Never write through a log path.
         for await (const line of report.readLines({ start: 0, autoClose: false })) {
             const row = JSON.parse(line)
-            if (row.duplicateTarget) owners.set(row.duplicateTarget, row)
+            if (!row.duplicateTarget) continue
+            const previous = decodeRecord(dest, archiveId, row)
+            owners.set(previous.duplicateTarget, previous)
         }
-        return { folder, index, report, owners }
+        return { folder, index, report, owners, dest, archiveId }
     } catch (error) {
         await report.close()
         throw error
     }
 }
 
-async function logDuplicate({ report, owners }, record) {
+async function logDuplicate({ report, owners, dest, archiveId }, record) {
     const previous = owners.get(record.target)
     if (record.status === 'skipped' && previous?.duplicateSource === record.source &&
         previous.originalTarget === record.originalTarget && previous.sha256 === record.sha256) return
@@ -154,7 +157,7 @@ async function logDuplicate({ report, owners }, record) {
         duplicateTarget: record.target,
         detectedAt: new Date().toISOString()
     }
-    await report.writeFile(JSON.stringify(row) + '\n')
+    await report.writeFile(encodeRecord(dest, archiveId, row))
     owners.set(record.target, row)
 }
 
@@ -170,6 +173,7 @@ export async function archive(src, dest, confirm, { dedup = false } = {}) {
     // The user may have changed the destination while the prompt was open.
     if (await canonical(dest) !== dest) throw new Error('Назначение изменилось')
     await mkdir(dest, { recursive: true })
+    const archiveId = await archiveIdentity(dest)
     const manifest = await openJournal(dest, 'manifest.jsonl', 'archiver-v1')
     let state
     const totals = { copied: 0, skipped: 0, failed: 0, warnings: 0 }
@@ -185,7 +189,7 @@ export async function archive(src, dest, confirm, { dedup = false } = {}) {
         }
         if (record.status !== 'duplicate') totals[record.status]++
         if (record.warning) totals.warnings++
-        await manifest.writeFile(JSON.stringify(record) + '\n')
+        await manifest.writeFile(encodeRecord(dest, archiveId, record))
     }
 
     async function visit(folder) {
@@ -219,7 +223,7 @@ export async function archive(src, dest, confirm, { dedup = false } = {}) {
 
     try {
         if (dedup) {
-            state = await prepareDedup(dest)
+            state = await prepareDedup(dest, archiveId)
             Object.assign(totals, { duplicates: 0, uniqueBytes: 0, duplicateBytes: 0 })
         }
         for (const failure of failures) await log(failure)

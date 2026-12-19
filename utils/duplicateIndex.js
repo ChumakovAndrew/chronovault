@@ -1,9 +1,10 @@
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { decodeRecord } from './archivePaths.js'
 import { checksum } from './checksum.js'
 
-const reserved = new Set(['duplicates', 'duplicates.jsonl', 'manifest.jsonl'])
+const reserved = new Set(['.archiver', 'duplicates', 'duplicates.jsonl', 'manifest.jsonl'])
 const temporary = /^\.[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.part$/i
 
 async function inspect(path) {
@@ -20,7 +21,7 @@ function unchanged(a, b) {
 }
 
 // Only use the manifest to prioritize candidates. Never open a path supplied by a record.
-async function loadHints(root, files) {
+async function loadHints(root, files, archiveId) {
     const path = join(root, 'manifest.jsonl')
     if (!(await inspect(path))?.isFile()) return
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
@@ -32,8 +33,9 @@ async function loadHints(root, files) {
             } catch {
                 continue // A partial record cannot establish a match.
             }
-            const entry = files.get(row?.target)
-            if (entry && row.status === 'copied' && /^[a-f0-9]{64}$/.test(row.sha256)) {
+            if (row?.status !== 'copied' || typeof row.target !== 'string') continue
+            const entry = files.get(decodeRecord(root, archiveId, row).target)
+            if (entry && /^[a-f0-9]{64}$/.test(row.sha256)) {
                 entry.hint = row.sha256
                 entry.source = typeof row.source === 'string' ? row.source : null
             }
@@ -49,7 +51,7 @@ function group(map, key) {
 }
 
 // One index per sequential archive run. Keep the archive tree stable during the run.
-export async function createDuplicateIndex(destination) {
+export async function createDuplicateIndex(destination, archiveId) {
     const root = resolve(destination)
     const files = new Map()
     const sizes = new Map()
@@ -69,7 +71,7 @@ export async function createDuplicateIndex(destination) {
 
     if (!(await lstat(root)).isDirectory()) throw new Error('Expected archive directory')
     await scan(root)
-    await loadHints(root, files)
+    await loadHints(root, files, archiveId)
     for (const entry of files.values()) {
         group(sizes, entry.size).add(entry)
         if (entry.hint) group(hashes, entry.hint).add(entry)
