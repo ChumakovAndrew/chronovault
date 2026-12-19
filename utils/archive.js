@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, parse, resolve } from 'node:path'
 import { resolveSources } from '../helpers/resolveSources.js'
+import { withArchiveLock } from './archiveLock.js'
 import { archiveIdentity, decodeRecord, encodeRecord } from './archivePaths.js'
 import { checksum } from './checksum.js'
 import { createDuplicateIndex } from './duplicateIndex.js'
@@ -173,6 +174,10 @@ export async function archive(src, dest, confirm, { dedup = false } = {}) {
     // The user may have changed the destination while the prompt was open.
     if (await canonical(dest) !== dest) throw new Error('Назначение изменилось')
     await mkdir(dest, { recursive: true })
+    return withArchiveLock(dest, () => runArchive(dest, sources, failures, dedup))
+}
+
+async function runArchive(dest, sources, failures, dedup) {
     const archiveId = await archiveIdentity(dest)
     const manifest = await openJournal(dest, 'manifest.jsonl', 'archiver-v1')
     let state
@@ -232,6 +237,10 @@ export async function archive(src, dest, confirm, { dedup = false } = {}) {
         await manifest.sync()
         return totals
     } finally {
-        await Promise.all([manifest.close(), state?.report.close()])
+        try {
+            await state?.report.close()
+        } finally {
+            await manifest.close()
+        }
     }
 }

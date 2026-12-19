@@ -40,9 +40,8 @@ async function journalIdentity(root) {
     return id
 }
 
-export async function archiveIdentity(root) {
+export async function archiveDirectory(root) {
     const folder = join(root, '.archiver')
-    const path = join(folder, 'archive.json')
     try {
         await mkdir(folder, { mode: 0o700 })
     } catch (error) {
@@ -50,6 +49,11 @@ export async function archiveIdentity(root) {
         if (!(await lstat(folder)).isDirectory()) throw new Error('Небезопасный каталог .archiver')
     }
 
+    return folder
+}
+
+export async function archiveIdentity(root) {
+    const path = join(await archiveDirectory(root), 'archive.json')
     const stats = await lstat(path).catch(error => {
         if (error.code !== 'ENOENT') throw error
     })
