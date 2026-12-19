@@ -3,12 +3,15 @@ import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { crc32 } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { exiftool } from 'exiftool-vendored'
 import { readMetadata, closeMetadataReader } from '../utils/readMetadata.js'
 import { resolveCaptureDate } from '../helpers/resolveCaptureDate.js'
 
 after(closeMetadataReader)
+
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 
 test('invalid dates and file timestamps do not establish a capture date', () => {
     for (const value of ['2023:02:29 00:00:00', '0000:00:00 00:00:00', '2024:01:01 24:01:00']) {
@@ -42,7 +45,7 @@ test('reads a real image before and after adding EXIF without changing bytes', a
     const dir = await mkdtemp(join(tmpdir(), 'metadata-'))
     t.after(() => rm(dir, { recursive: true, force: true }))
     const path = join(dir, 'фото 1.png')
-    await writeFile(path, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'))
+    await writeFile(path, pixel)
     assert.equal((await readMetadata(path)).capture, null)
     await exiftool.write(path, {
         DateTimeOriginal: '2024:02:29 00:01:02', OffsetTimeOriginal: '+12:00',
@@ -79,4 +82,58 @@ test('JPEG copy retains EXIF, GPS and camera-local date without a timezone', asy
     assert.equal(Number(copy.tags['EXIF:GPSLongitude']), 30.5)
     assert.deepEqual(copy.capture, original.capture)
     assert.deepEqual(await readFile(target), await readFile(source))
+})
+
+test('PNG retains GNOME wall time across midnight, noon and seasonal offsets', () => {
+    for (const [value, time, offset] of [
+        ['Sat 05 Oct 2024 05:22:40 PM EEST', '17:22:40', '+03:00'],
+        ['Wed 01 Jan 2025 12:00:01 AM EET', '00:00:01', '+02:00'],
+        ['Wed  1 Jan 2025 12:00:01 PM EET', '12:00:01', '+02:00']
+    ]) {
+        const result = resolveCaptureDate({ 'PNG:CreationTime': value }, 'IMG_20200202_000001.png')
+        assert.equal(result.source, 'PNG:CreationTime')
+        assert.equal(result.time, time)
+        assert.equal(result.offset, offset)
+    }
+    assert.equal(resolveCaptureDate({
+        'EXIF:DateTimeOriginal': '2022:03:04 12:00:00',
+        'PNG:CreationTime': '2020:01:01 12:00:00'
+    }).source, 'EXIF:DateTimeOriginal')
+})
+
+test('recognized basenames supply dates only as a fallback', () => {
+    for (const name of ['Screenshot from 2024-02-29 17-22-40.png', '2024-02-29_17-22-40.jpg',
+        'IMG_20240229_172240.jpg', 'VID_20240229_172240.mp4', 'Screenshot_20240229_172240.png']) {
+        assert.deepEqual(resolveCaptureDate({ 'PNG:CreationTime': 'invalid' }, '/tmp/' + name), {
+            source: 'FileName', date: '2024-02-29', time: '17:22:40', offset: null, subsecond: null
+        })
+    }
+    assert.deepEqual(resolveCaptureDate({}, 'IMG-20240101-WA0001.jpg'), {
+        source: 'FileName', date: '2024-01-01', time: null, offset: null, subsecond: null
+    })
+    for (const invalid of ['IMG_20230229_123456.jpg', 'VID_20240229_245959.mp4',
+        'IMG_20240101_120000/other.png', 'report20240101.txt']) {
+        assert.equal(resolveCaptureDate({}, invalid), null)
+    }
+})
+
+test('ExifTool reads the PNG Creation Time text chunk before falling back to the name', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'png-date-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'Screenshot from 2024-10-05 17-22-41.png')
+    await writeFile(path, pixel)
+    assert.equal((await readMetadata(path)).capture.source, 'FileName')
+
+    // Insert a GNOME-style tEXt chunk before IEND, independently of ExifTool formatting.
+    const text = Buffer.from('Creation Time\0Sat 05 Oct 2024 05:22:40 PM EEST')
+    const chunk = Buffer.alloc(text.length + 12)
+    chunk.writeUInt32BE(text.length)
+    chunk.write('tEXt', 4)
+    text.copy(chunk, 8)
+    chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4)
+    await writeFile(path, Buffer.concat([pixel.subarray(0, -12), chunk, pixel.subarray(-12)]))
+    assert.deepEqual((await readMetadata(path)).capture, {
+        source: 'PNG:CreationTime', date: '2024-10-05', time: '17:22:40',
+        offset: '+03:00', subsecond: null
+    })
 })

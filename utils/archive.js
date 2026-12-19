@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, parse, resolve } from 'node:path'
+import { dateFromFilename } from '../helpers/resolveCaptureDate.js'
 import { resolveSources } from '../helpers/resolveSources.js'
 import { withArchiveLock } from './archiveLock.js'
 import { archiveIdentity, decodeRecord, encodeRecord } from './archivePaths.js'
@@ -70,7 +71,7 @@ async function processFile(source, dest, record, dedup) {
         record.capture = capture
         record.warning = tags['ExifTool:Warning']
     } catch (error) {
-        record.capture = null
+        record.capture = dateFromFilename(source)
         record.warning = error.message
     }
     const current = await lstat(source, { bigint: true })
