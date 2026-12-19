@@ -1,0 +1,97 @@
+import { lstat, readFile, statfs } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+
+const fatalCodes = new Set(['ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'ENODEV', 'ENXIO', 'ESTALE', 'ENOTCONN'])
+
+export function rethrowStorageError(error) {
+    if (fatalCodes.has(error.code)) throw error
+}
+
+function contains(root, path) {
+    return root === path || path.startsWith(root + '/')
+}
+
+// Linux escapes whitespace and backslashes in mountinfo as octal sequences.
+export function checkMounts(paths, required, mountinfo) {
+    const mounted = new Set(mountinfo.trimEnd().split('\n').map(line =>
+        line.split(' ', 5)[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
+    ))
+    for (const point of required) {
+        const path = resolve(point)
+        if (path === '/' || !paths.some(item => contains(path, item))) {
+            throw new Error('Укажите точку монтирования источника или архива: ' + path)
+        }
+        if (!mounted.has(path)) throw new Error('Диск не смонтирован: ' + path)
+    }
+    for (const path of paths) {
+        const base = ['/mnt', '/media', '/run/media'].find(root => contains(root, path))
+        if (!base) continue
+        let point = path
+        while (point !== base && !mounted.has(point)) point = dirname(point)
+        if (!mounted.has(point)) throw new Error('Не найдена точка монтирования для ' + path)
+    }
+}
+
+export async function availableBytes(path, needed = 0n) {
+    const { bavail, bsize } = await statfs(path, { bigint: true })
+    const free = bavail * bsize
+    if (free < needed) {
+        throw Object.assign(new Error('ENOSPC: недостаточно места в ' + path +
+            '. Доступно ' + free + ' байт, размер файла ' + needed + ' байт'), { code: 'ENOSPC' })
+    }
+    return free
+}
+
+async function identify(path) {
+    const { dev, ino } = await lstat(path, { bigint: true })
+    return { path, dev, ino }
+}
+
+async function verify({ path, dev, ino }) {
+    const current = await identify(path)
+    if (current.dev !== dev || current.ino !== ino) {
+        throw Object.assign(new Error('Каталог заменён или диск отключён: ' + path), { code: 'ESTALE' })
+    }
+}
+
+export async function monitorStorage(sources, dest, mounts) {
+    const paths = [...sources, dest]
+    async function validateMounts() {
+        if (mounts.length || paths.some(path => /^\/(?:mnt|media|run\/media)(?:\/|$)/.test(path))) {
+            checkMounts(paths, mounts, await readFile('/proc/self/mountinfo', 'utf8'))
+        }
+    }
+    await validateMounts()
+    const roots = new Map()
+    for (const source of sources) roots.set(source, await identify(source))
+    let parent = dest
+    while (parent !== '/') {
+        try {
+            await lstat(parent)
+            break
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error
+            parent = dirname(parent)
+        }
+    }
+    let destination = await identify(parent)
+    const free = await availableBytes(parent)
+    return {
+        free,
+        async beforeCreate() {
+            await validateMounts()
+            await verify(destination)
+            for (const root of roots.values()) await verify(root)
+        },
+        async bindArchive() {
+            await verify(destination)
+            const archive = await identify(dest)
+            if (archive.dev !== destination.dev) throw new Error('Диск назначения изменился')
+            destination = archive
+        },
+        async check(source) {
+            await verify(destination)
+            if (source) await verify(roots.get(source))
+        }
+    }
+}

@@ -13,9 +13,10 @@ function interrupt(signal) {
 process.on('SIGINT', interrupt)
 process.on('SIGTERM', interrupt)
 
-async function confirm({ sources, dest, omitted, dedup }) {
+async function confirm({ sources, dest, omitted, dedup, free }) {
     console.log('Источники (' + sources.length + ')')
     for (const source of sources) console.log('  ' + source)
+    console.log('Доступно на диске назначения (байт):', String(free))
     if (omitted) console.log('Исключено повторных и вложенных путей:', omitted)
     if (dedup) console.log('Дубликаты будут скопированы в duplicates/')
     const rl = createInterface({ input: process.stdin, output: process.stdout })
@@ -29,8 +30,8 @@ async function confirm({ sources, dest, omitted, dedup }) {
 }
 
 try {
-    const { sources, dest, dedup } = await getArgs(process.argv)
-    const totals = await archive(sources, dest, confirm, { dedup, signal: stop.signal })
+    const { sources, dest, dedup, mounts } = await getArgs(process.argv)
+    const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal })
     if (totals) {
         console.log(totals)
         if (!stop.signal.aborted && totals.failed) process.exitCode = 1

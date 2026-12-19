@@ -55,6 +55,7 @@ export async function copyFileSafe(source, destination, initialStats, operation)
             checkSource(before, await lstat(source, { bigint: true }))
 
             // Only the verified temporary copy is linked, never the original.
+            await operation?.check()
             await operation?.prepare(original)
             try {
                 await link(temporary, destination)
@@ -68,6 +69,7 @@ export async function copyFileSafe(source, destination, initialStats, operation)
             try {
                 await output.close()
             } finally {
+                await operation?.check()
                 await unlink(temporary)
                 await syncDirectory(dirname(temporary))
             }

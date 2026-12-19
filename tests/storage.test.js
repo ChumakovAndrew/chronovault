@@ -1,0 +1,132 @@
+import test, { after } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { getArgs } from '../helpers/args.helper.js'
+import { archive } from '../utils/archive.js'
+import { closeMetadataReader } from '../utils/readMetadata.js'
+import { checkMounts, availableBytes } from '../utils/storage.js'
+
+after(closeMetadataReader)
+
+async function setup(t) {
+    const root = await mkdtemp(join(tmpdir(), 'archiver-storage-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const src = join(root, 'src')
+    await mkdir(src)
+    return { root, src, dest: join(root, 'dest') }
+}
+
+test('mountinfo matches whole path components, escaped paths and multiple required disks', async () => {
+    const info = '1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 8:2 / /mnt/disk rw - ext4 /dev/b rw\n3 1 8:3 / /usb/my\\040photos rw - ext4 /dev/c rw\n'
+    const args = await getArgs(['node', 'main.js', '-mount', '/usb/my photos', '-src', '/usb/my photos/DCIM',
+        '-dest', '/mnt/disk/archive', '-mount', '/mnt/disk'])
+    assert.deepEqual(args.mounts, ['/usb/my photos', '/mnt/disk'])
+    checkMounts([...args.sources, args.dest], args.mounts, info)
+    for (const path of ['/mnt/disk2', '/media/user/photos', '/run/media/me/archive']) {
+        assert.throws(() => checkMounts([path], [], info), /монтирования/)
+    }
+    assert.throws(() => checkMounts([args.dest], ['/mnt/disk/archive'], info), /не смонтирован/)
+    assert.throws(() => checkMounts([args.dest], ['/usb/my photos'], info), /источника или архива/)
+})
+
+test('unmounted custom path stops CLI before confirmation or archive creation', async t => {
+    const { src, dest, root } = await setup(t)
+    const result = spawnSync(process.execPath, ['main.js', '-src', src, '-dest', dest, '-mount', root],
+        { encoding: 'utf8', input: 'yes\n', timeout: 15000 })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /не смонтирован/)
+    assert.doesNotMatch(result.stdout, /Копировать/)
+    await assert.rejects(stat(dest), { code: 'ENOENT' })
+})
+
+for (const role of ['src', 'dest']) {
+    test('rejects replaced ' + role + ' during confirmation', async t => {
+        const paths = await setup(t)
+        const { src, dest } = paths
+        await mkdir(dest)
+        await assert.rejects(archive(src, dest, async ({ free }) => {
+            assert.equal(typeof free, 'bigint')
+            await rename(paths[role], paths[role] + '-old')
+            await mkdir(paths[role])
+            return true
+        }), { code: 'ESTALE' })
+        assert.deepEqual(await readdir(dest), [])
+    })
+}
+
+test('checks bytes available to the current user with bigint precision', async t => {
+    const { root } = await setup(t)
+    await assert.rejects(availableBytes(root, 2n ** 80n), { code: 'ENOSPC' })
+})
+
+// Fault injection is isolated to the CLI child. No real volume is filled or unmounted.
+function run(src, dest, mode) {
+    const script = `
+        import fs from 'node:fs/promises'
+        import { syncBuiltinESMExports } from 'node:module'
+        const mode = process.env.FAULT
+        const handle = await fs.open('package.json')
+        const proto = Object.getPrototypeOf(handle)
+        await handle.close()
+        const write = proto.writeFile
+        let count = 0
+        proto.writeFile = async function(data, ...args) {
+            if (Buffer.isBuffer(data) && data.toString() === 'payload' && ++count === 2) {
+                if (mode === 'replace') {
+                    const dest = process.argv.at(-1)
+                    await fs.rename(dest, dest + '-old')
+                    await fs.mkdir(dest)
+                } else if (mode) {
+                    throw Object.assign(new Error(mode), { code: mode })
+                }
+            }
+            return write.call(this, data, ...args)
+        }
+        if (mode === 'low') {
+            fs.statfs = async () => ({ bavail: 0n, bsize: 4096n })
+            syncBuiltinESMExports()
+        }
+        await import('./main.js')
+    `
+    return spawnSync(process.execPath, ['--input-type=module', '-e', script, 'main.js', '-src', src, '-dest', dest],
+        { input: 'yes\n', encoding: 'utf8', timeout: 20000, env: { ...process.env, FAULT: mode } })
+}
+
+for (const mode of ['ENOSPC', 'EIO', 'ENODEV', 'replace']) {
+    test(mode + ' stops the batch, keeping the first copy and the sources', async t => {
+        const { src, dest } = await setup(t)
+        for (const name of ['a', 'b', 'c']) await writeFile(join(src, name), 'payload')
+        const result = run(src, dest, mode)
+        assert.equal(result.status, 1, result.stderr)
+        assert.match(result.stderr, mode === 'replace' ? /диск отключён/ : new RegExp(mode))
+        const original = mode === 'replace' ? dest + '-old' : dest
+        if (mode === 'replace') assert.deepEqual(await readdir(dest), [])
+        const copies = await readdir(join(original, 'unknown'))
+        assert.equal(copies.length, 1)
+        assert.equal(await readFile(join(original, 'unknown', copies[0]), 'utf8'), 'payload')
+        assert.equal((await readdir(src)).length, 3)
+        if (mode === 'ENOSPC') {
+            const retry = await archive(src, dest)
+            assert.equal(retry.copied, 2)
+            assert.equal(retry.skipped, 1)
+        }
+    })
+}
+
+test('zero available bytes allows a skip but blocks a new copy before writing it', async t => {
+    const { src, dest } = await setup(t)
+    await writeFile(join(src, 'a'), 'payload')
+    await archive(src, dest)
+    const repeat = run(src, dest, 'low')
+    assert.equal(repeat.status, 0, repeat.stderr)
+    assert.match(repeat.stdout, /skipped: 1/)
+    await writeFile(join(src, 'b'), 'payload')
+    const result = run(src, dest, 'low')
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /ENOSPC.*7 байт/)
+    assert.deepEqual(await readdir(join(dest, 'unknown')), ['a'])
+    assert.deepEqual(await readdir(join(dest, '.archiver', 'temporary')), [])
+})

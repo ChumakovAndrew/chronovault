@@ -8,6 +8,7 @@ import { archiveIdentity, decodeRecord, encodeRecord } from './archivePaths.js'
 import { directory, syncDirectory } from './durableFiles.js'
 import { openJournal } from './journal.js'
 import { recoveryState } from './recovery.js'
+import { availableBytes, monitorStorage, rethrowStorageError } from './storage.js'
 import { checksum } from './checksum.js'
 import { createDuplicateIndex } from './duplicateIndex.js'
 import { copyFileSafe } from './copyFileSafe.js'
@@ -26,7 +27,7 @@ async function canonical(path) {
     return join(await canonical(dirname(path)), basename(path))
 }
 
-async function copyUnique(source, folder, stats, duplicates, recovery, record) {
+async function copyUnique(source, folder, stats, duplicates, recovery, record, check) {
     const { name, ext } = parse(source)
     let sha256 = duplicates?.match.sha256
     for (let i = 0; ; i++) {
@@ -37,10 +38,12 @@ async function copyUnique(source, folder, stats, duplicates, recovery, record) {
         const existing = await inspect(target)
         if (!existing) {
             try {
+                await check()
+                await availableBytes(recovery.folder, stats.size)
                 const operationId = randomUUID()
                 const status = duplicates ? 'duplicate' : 'copied'
                 const copy = await copyFileSafe(source, target, stats, {
-                    folder: recovery.folder, operationId,
+                    folder: recovery.folder, operationId, check,
                     prepare: result => recovery.prepare({ ...record, ...result, target, status, operationId }),
                     cancel: recovery.finish
                 })
@@ -60,7 +63,7 @@ async function copyUnique(source, folder, stats, duplicates, recovery, record) {
     }
 }
 
-async function processFile(source, dest, record, dedup, recovery) {
+async function processFile(source, dest, record, dedup, recovery, check) {
     const stats = await lstat(source, { bigint: true })
     if (!stats.isFile()) throw new Error('Ожидался обычный файл')
     for (const field of ['birthtimeNs', 'mtimeNs', 'atimeNs', 'ctimeNs']) {
@@ -71,6 +74,7 @@ async function processFile(source, dest, record, dedup, recovery) {
         record.capture = capture
         record.warning = tags['ExifTool:Warning']
     } catch (error) {
+        rethrowStorageError(error)
         record.capture = dateFromFilename(source)
         record.warning = error.message
     }
@@ -83,6 +87,7 @@ async function processFile(source, dest, record, dedup, recovery) {
     if (match?.source === source) {
         return { status: 'skipped', target: match.target, sha256: match.sha256 }
     }
+    await check()
     let folder = match ? dedup.folder : dest
     for (const part of parts) folder = await directory(join(folder, part), 0o777)
     if (match) {
@@ -91,7 +96,7 @@ async function processFile(source, dest, record, dedup, recovery) {
         record.bytes = Number(stats.size)
     }
     const duplicates = match && { match, owners: dedup.owners }
-    const result = await copyUnique(source, folder, stats, duplicates, recovery, record)
+    const result = await copyUnique(source, folder, stats, duplicates, recovery, record, check)
     if (dedup && result.status === 'copied') await dedup.index.add({ source, ...result })
     return result
 }
@@ -127,28 +132,32 @@ async function logDuplicate({ report, owners, dest, archiveId }, record) {
     owners.set(record.target, row)
 }
 
-export async function archive(src, dest, confirm, { dedup = false, signal } = {}) {
+export async function archive(src, dest, confirm, { dedup = false, signal, mounts = [] } = {}) {
     if ((await inspect(resolve(dest)))?.isSymbolicLink()) throw new Error('Назначение является ссылкой')
     dest = await canonical(resolve(dest))
     const inputs = Array.isArray(src) ? src : [src]
     const { sources, failures, omitted } = await resolveSources(inputs, dest)
     for (const failure of failures) console.error(failure.source, failure.error)
     if (!sources.length) throw new Error('Нет доступных источников')
-    if (confirm && !await confirm({ sources, dest, omitted, dedup })) return
+    const storage = await monitorStorage(sources, dest, mounts)
+    if (confirm && !await confirm({ sources, dest, omitted, dedup, free: storage.free })) return
 
     if (signal?.aborted) return
     // The user may have changed the destination while the prompt was open.
     if (await canonical(dest) !== dest) throw new Error('Назначение изменилось')
+    await storage.beforeCreate()
     const created = await mkdir(dest, { recursive: true })
     if (created) {
         for (let dir = dest; dir !== dirname(created); dir = dirname(dir)) {
             await syncDirectory(dirname(dir))
         }
     }
-    return withArchiveLock(dest, () => runArchive(dest, sources, failures, dedup, signal))
+    await storage.bindArchive()
+    return withArchiveLock(dest, () => runArchive(dest, sources, failures, dedup, signal, storage))
 }
 
-async function runArchive(dest, sources, failures, dedup, signal) {
+async function runArchive(dest, sources, failures, dedup, signal, storage) {
+    await storage.check()
     const archiveId = await archiveIdentity(dest)
     const recovery = await recoveryState(dest, archiveId)
     const pending = recovery.pending
@@ -182,12 +191,15 @@ async function runArchive(dest, sources, failures, dedup, signal) {
         if (record.operationId) await recovery.finish()
     }
 
-    async function visit(folder) {
+    async function visit(folder, check) {
+        await check()
         let entries
         try {
             if (!(await lstat(folder)).isDirectory()) throw new Error('Нужен каталог источника')
             entries = await readdir(folder, { withFileTypes: true })
         } catch (error) {
+            rethrowStorageError(error)
+            await check()
             console.error(folder, error.message)
             await log({ source: folder, status: 'failed', error: error.message })
             return
@@ -197,18 +209,21 @@ async function runArchive(dest, sources, failures, dedup, signal) {
             if (!entry.isFile() && !entry.isDirectory()) continue
             const source = join(folder, entry.name)
             if (entry.isDirectory()) {
-                await visit(source)
+                await visit(source, check)
                 continue
             }
+            await check()
             const record = { source }
             try {
-                Object.assign(record, await processFile(source, dest, record, state, recovery))
+                Object.assign(record, await processFile(source, dest, record, state, recovery, check))
             } catch (error) {
+                rethrowStorageError(error)
                 if (recovery.pending) throw error
                 record.status = 'failed'
                 record.error = error.message
                 console.error(source, error.message)
             }
+            await check()
             await log(record)
         }
     }
@@ -237,9 +252,12 @@ async function runArchive(dest, sources, failures, dedup, signal) {
         for (const failure of failures) await log(failure)
         for (const source of sources) {
             if (signal?.aborted) break
-            await visit(source)
+            const check = () => storage.check(source)
+            await visit(source, check)
+            await check()
         }
         await checkpoint()
+        await storage.check()
         return totals
     } finally {
         try {

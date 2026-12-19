@@ -1,5 +1,6 @@
 import { access, constants, lstat, realpath } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
+import { rethrowStorageError } from '../utils/storage.js'
 
 function hasAncestor(path, roots) {
     let parent = dirname(path)
@@ -22,6 +23,7 @@ export async function resolveSources(inputs, dest) {
             path = await realpath(source)
             await access(path, constants.R_OK | constants.X_OK)
         } catch (error) {
+            rethrowStorageError(error)
             failures.push({ source, status: 'failed', error: error.message })
             continue
         }
