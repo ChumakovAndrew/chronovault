@@ -26,3 +26,22 @@
 может означать, что копия уже существует. Реальные внешние диски не проверялись.
 
 Чтение метаданных и интеграция CLI относятся к следующим этапам.
+
+## Этап 2. Одобрен
+
+Порядок проверки: helpers/resolveCaptureDate.js, utils/readMetadata.js,
+tests/metadata.test.js, package.json и package-lock.json.
+ExifTool через exiftool-vendored читает выбранные теги с именами групп.
+readMetadata возвращает tags и capture. Приоритет у DateTimeOriginal,
+затем учитываются поля создания. Сохраняются локальный день, время,
+доли секунды, явное смещение и имя тега. Неизвестная дата даёт null,
+ошибка чтения отклоняет Promise. GPS и даты файловой системы не подменяют дату камеры.
+CreateDate может отражать экспорт. Время QuickTime без зоны остаётся как записано.
+Процесс ExifTool переиспользуется. После партии нужен closeMetadataReader().
+Добавлены затраты на запуск и чтение тегов. CLI пока не изменён.
+
+node --test tests/metadata.test.js прошёл 4 теста до добавления JPEG.
+TZ=America/Los_Angeles node --test tests/*.test.js прошёл 13 тестов.
+Проверены PNG и JPEG с EXIF, GPS, пустой файл и копирование JPEG.
+Для QuickTime проверены синтетические теги. Реальные видео, HEIC и RAW
+не проверялись.
