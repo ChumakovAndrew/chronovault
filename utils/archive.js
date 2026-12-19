@@ -1,8 +1,9 @@
-import { checksum } from './checksum.js'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, parse, resolve } from 'node:path'
 import { resolveSources } from '../helpers/resolveSources.js'
+import { checksum } from './checksum.js'
+import { createDuplicateIndex } from './duplicateIndex.js'
 import { copyFileSafe } from './copyFileSafe.js'
 import { readMetadata } from './readMetadata.js'
 
@@ -29,11 +30,14 @@ async function directory(path) {
     return path
 }
 
-async function copyUnique(source, folder, stats) {
+async function copyUnique(source, folder, stats, duplicates) {
     const { name, ext } = parse(source)
-    let sha256
+    let sha256 = duplicates?.match.sha256
     for (let i = 0; ; i++) {
         const target = join(folder, i ? name + '_' + i + ext : basename(source))
+        // Reserve previously assigned names even if an earlier duplicate was removed.
+        const previous = duplicates?.owners.get(target)
+        if (previous && previous.duplicateSource !== source) continue
         const existing = await inspect(target)
         if (!existing) {
             try {
@@ -45,6 +49,7 @@ async function copyUnique(source, folder, stats) {
                 continue
             }
         }
+        if (duplicates && existing.nlink !== 1n) continue
         if (existing.dev === stats.dev && existing.ino === stats.ino) continue
         if (!existing.isFile() || existing.size !== stats.size) continue
         sha256 ??= await checksum(source)
@@ -52,7 +57,7 @@ async function copyUnique(source, folder, stats) {
     }
 }
 
-async function processFile(source, dest, record) {
+async function processFile(source, dest, record, dedup) {
     const stats = await lstat(source, { bigint: true })
     if (!stats.isFile()) throw new Error('Ожидался обычный файл')
     for (const field of ['birthtimeNs', 'mtimeNs', 'atimeNs', 'ctimeNs']) {
@@ -71,16 +76,29 @@ async function processFile(source, dest, record) {
         throw new Error('Источник изменился при чтении метаданных')
     }
     const parts = record.capture ? record.capture.date.split('-').slice(0, 2) : ['unknown']
-    let folder = dest
+    const match = await dedup?.index.find(source, stats)
+    if (match?.source === source) {
+        return { status: 'skipped', target: match.target, sha256: match.sha256 }
+    }
+    let folder = match ? dedup.folder : dest
     for (const part of parts) folder = await directory(join(folder, part))
-    return copyUnique(source, folder, stats)
+    const result = await copyUnique(source, folder, stats, match && { match, owners: dedup.owners })
+    if (match) {
+        result.originalSource = match.source
+        result.originalTarget = match.target
+        result.bytes = Number(stats.size)
+        if (result.status === 'copied') result.status = 'duplicate'
+    } else if (dedup && result.status === 'copied') {
+        await dedup.index.add({ source, ...result })
+    }
+    return result
 }
 
-async function openManifest(dest) {
-    const path = join(dest, 'manifest.jsonl')
-    const header = '{"format":"archiver-v1"}\n'
+async function openJournal(dest, name, format) {
+    const path = join(dest, name)
+    const header = JSON.stringify({ format }) + '\n'
     try {
-        const file = await open(path, 'wx', 0o600)
+        const file = await open(path, 'ax+', 0o600)
         try {
             await file.writeFile(header)
             return file
@@ -97,7 +115,7 @@ async function openManifest(dest) {
     try {
         const buffer = Buffer.alloc(header.length)
         await file.read(buffer, 0, buffer.length, 0)
-        if (buffer.toString() !== header) throw new Error('Чужой файл manifest.jsonl')
+        if (buffer.toString() !== header) throw new Error('Чужой файл ' + name)
         return file
     } catch (error) {
         await file.close()
@@ -105,23 +123,67 @@ async function openManifest(dest) {
     }
 }
 
-export async function archive(src, dest, confirm) {
+async function prepareDedup(dest) {
+    const folder = await directory(join(dest, 'duplicates'))
+    const index = await createDuplicateIndex(dest)
+    const report = await openJournal(dest, 'duplicates.jsonl', 'archiver-duplicates-v1')
+    const owners = new Map()
+    try {
+        // Only compare stored paths with generated destinations. Never write through a log path.
+        for await (const line of report.readLines({ start: 0, autoClose: false })) {
+            const row = JSON.parse(line)
+            if (row.duplicateTarget) owners.set(row.duplicateTarget, row)
+        }
+        return { folder, index, report, owners }
+    } catch (error) {
+        await report.close()
+        throw error
+    }
+}
+
+async function logDuplicate({ report, owners }, record) {
+    const previous = owners.get(record.target)
+    if (record.status === 'skipped' && previous?.duplicateSource === record.source &&
+        previous.originalTarget === record.originalTarget && previous.sha256 === record.sha256) return
+    const row = {
+        sha256: record.sha256,
+        bytes: record.bytes,
+        originalSource: record.originalSource,
+        originalTarget: record.originalTarget,
+        duplicateSource: record.source,
+        duplicateTarget: record.target,
+        detectedAt: new Date().toISOString()
+    }
+    await report.writeFile(JSON.stringify(row) + '\n')
+    owners.set(record.target, row)
+}
+
+export async function archive(src, dest, confirm, { dedup = false } = {}) {
     if ((await inspect(resolve(dest)))?.isSymbolicLink()) throw new Error('Назначение является ссылкой')
     dest = await canonical(resolve(dest))
     const inputs = Array.isArray(src) ? src : [src]
     const { sources, failures, omitted } = await resolveSources(inputs, dest)
     for (const failure of failures) console.error(failure.source, failure.error)
     if (!sources.length) throw new Error('Нет доступных источников')
-    if (confirm && !await confirm({ sources, dest, omitted })) return
+    if (confirm && !await confirm({ sources, dest, omitted, dedup })) return
 
     // The user may have changed the destination while the prompt was open.
     if (await canonical(dest) !== dest) throw new Error('Назначение изменилось')
     await mkdir(dest, { recursive: true })
-    const manifest = await openManifest(dest)
+    const manifest = await openJournal(dest, 'manifest.jsonl', 'archiver-v1')
+    let state
     const totals = { copied: 0, skipped: 0, failed: 0, warnings: 0 }
 
     async function log(record) {
-        totals[record.status]++
+        if (state) {
+            if (record.originalTarget) await logDuplicate(state, record)
+            if (record.status === 'duplicate') {
+                totals.duplicates++
+                totals.duplicateBytes += record.bytes
+            }
+            if (record.status === 'copied') totals.uniqueBytes += record.bytes
+        }
+        if (record.status !== 'duplicate') totals[record.status]++
         if (record.warning) totals.warnings++
         await manifest.writeFile(JSON.stringify(record) + '\n')
     }
@@ -145,7 +207,7 @@ export async function archive(src, dest, confirm) {
             }
             const record = { source }
             try {
-                Object.assign(record, await processFile(source, dest, record))
+                Object.assign(record, await processFile(source, dest, record, state))
             } catch (error) {
                 record.status = 'failed'
                 record.error = error.message
@@ -156,11 +218,16 @@ export async function archive(src, dest, confirm) {
     }
 
     try {
+        if (dedup) {
+            state = await prepareDedup(dest)
+            Object.assign(totals, { duplicates: 0, uniqueBytes: 0, duplicateBytes: 0 })
+        }
         for (const failure of failures) await log(failure)
         for (const source of sources) await visit(source)
+        await state?.report.sync()
         await manifest.sync()
         return totals
     } finally {
-        await manifest.close()
+        await Promise.all([manifest.close(), state?.report.close()])
     }
 }

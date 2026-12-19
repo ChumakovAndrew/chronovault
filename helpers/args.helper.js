@@ -1,14 +1,19 @@
 import { open } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
-const usage = 'Запуск: node main.js -src /photos [-src /camera] [-sources paths.txt] -dest /archive'
+const usage = 'Запуск: node main.js -src /photos [-src /camera] [-sources paths.txt] -dest /archive [-dedup]'
 
 export async function getArgs(args) {
     const sources = []
     let dest
-    for (let i = 2; i < args.length; i += 2) {
+    let dedup = false
+    for (let i = 2; i < args.length; i++) {
         const option = args[i]
-        const value = args[i + 1]
+        if (option === '-dedup' && !dedup) {
+            dedup = true
+            continue
+        }
+        const value = args[++i]
         if (!value?.trim() || value.startsWith('-')) throw new Error(usage)
         if (option === '-dest' && !dest) dest = value
         else if (option === '-src') sources.push(value)
@@ -24,5 +29,5 @@ export async function getArgs(args) {
         } else throw new Error(usage)
     }
     if (!dest || !sources.length) throw new Error(usage)
-    return { sources, dest }
+    return { sources, dest, dedup }
 }

@@ -101,7 +101,14 @@ export async function createDuplicateIndex(destination) {
         if (!pending) return null
         const wanted = await checksum(source)
         if (!unchanged(stats, await inspect(source))) throw new Error('Source changed during hashing')
-        for (const entry of hashes.get(wanted) ?? []) {
+        // An older archive may already contain several identical main copies.
+        const candidates = hashes.get(wanted) ?? []
+        for (const entry of candidates) {
+            if (entry.source !== source) continue
+            const match = await verify(entry, wanted, stats)
+            if (match) return match
+        }
+        for (const entry of candidates) {
             const match = await verify(entry, wanted, stats)
             if (match) return match
         }
