@@ -1,10 +1,13 @@
-import { constants } from 'node:fs'
-import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { lstat, mkdir, readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, parse, resolve } from 'node:path'
 import { dateFromFilename } from '../helpers/resolveCaptureDate.js'
 import { resolveSources } from '../helpers/resolveSources.js'
 import { withArchiveLock } from './archiveLock.js'
 import { archiveIdentity, decodeRecord, encodeRecord } from './archivePaths.js'
+import { directory, syncDirectory } from './durableFiles.js'
+import { openJournal } from './journal.js'
+import { recoveryState } from './recovery.js'
 import { checksum } from './checksum.js'
 import { createDuplicateIndex } from './duplicateIndex.js'
 import { copyFileSafe } from './copyFileSafe.js'
@@ -23,17 +26,7 @@ async function canonical(path) {
     return join(await canonical(dirname(path)), basename(path))
 }
 
-async function directory(path) {
-    try {
-        await mkdir(path)
-    } catch (error) {
-        if (error.code !== 'EEXIST') throw error
-    }
-    if (!(await lstat(path)).isDirectory()) throw new Error('Небезопасный каталог ' + path)
-    return path
-}
-
-async function copyUnique(source, folder, stats, duplicates) {
+async function copyUnique(source, folder, stats, duplicates, recovery, record) {
     const { name, ext } = parse(source)
     let sha256 = duplicates?.match.sha256
     for (let i = 0; ; i++) {
@@ -44,9 +37,16 @@ async function copyUnique(source, folder, stats, duplicates) {
         const existing = await inspect(target)
         if (!existing) {
             try {
-                return { status: 'copied', target, ...await copyFileSafe(source, target, stats) }
+                const operationId = randomUUID()
+                const status = duplicates ? 'duplicate' : 'copied'
+                const copy = await copyFileSafe(source, target, stats, {
+                    folder: recovery.folder, operationId,
+                    prepare: result => recovery.prepare({ ...record, ...result, target, status, operationId }),
+                    cancel: recovery.finish
+                })
+                return { status, target, operationId, ...copy }
             } catch (error) {
-                if (error.code !== 'EEXIST') throw error
+                if (recovery.pending || error.code !== 'EEXIST') throw error
                 // A concurrent writer published this name. Compare it on the next pass.
                 i--
                 continue
@@ -60,7 +60,7 @@ async function copyUnique(source, folder, stats, duplicates) {
     }
 }
 
-async function processFile(source, dest, record, dedup) {
+async function processFile(source, dest, record, dedup, recovery) {
     const stats = await lstat(source, { bigint: true })
     if (!stats.isFile()) throw new Error('Ожидался обычный файл')
     for (const field of ['birthtimeNs', 'mtimeNs', 'atimeNs', 'ctimeNs']) {
@@ -84,66 +84,29 @@ async function processFile(source, dest, record, dedup) {
         return { status: 'skipped', target: match.target, sha256: match.sha256 }
     }
     let folder = match ? dedup.folder : dest
-    for (const part of parts) folder = await directory(join(folder, part))
-    const result = await copyUnique(source, folder, stats, match && { match, owners: dedup.owners })
+    for (const part of parts) folder = await directory(join(folder, part), 0o777)
     if (match) {
-        result.originalSource = match.source
-        result.originalTarget = match.target
-        result.bytes = Number(stats.size)
-        if (result.status === 'copied') result.status = 'duplicate'
-    } else if (dedup && result.status === 'copied') {
-        await dedup.index.add({ source, ...result })
+        record.originalSource = match.source
+        record.originalTarget = match.target
+        record.bytes = Number(stats.size)
     }
+    const duplicates = match && { match, owners: dedup.owners }
+    const result = await copyUnique(source, folder, stats, duplicates, recovery, record)
+    if (dedup && result.status === 'copied') await dedup.index.add({ source, ...result })
     return result
 }
 
-async function openJournal(dest, name, format) {
-    const path = join(dest, name)
-    const header = JSON.stringify({ format }) + '\n'
-    try {
-        const file = await open(path, 'ax+', 0o600)
-        try {
-            await file.writeFile(header)
-            return file
-        } catch (error) {
-            await file.close()
-            throw error
-        }
-    } catch (error) {
-        if (error.code !== 'EEXIST') throw error
-    }
-    const stats = await lstat(path)
-    if (!stats.isFile() || stats.nlink !== 1) throw new Error('Небезопасный журнал')
-    const file = await open(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW)
-    try {
-        const buffer = Buffer.alloc(header.length)
-        await file.read(buffer, 0, buffer.length, 0)
-        if (buffer.toString() !== header) throw new Error('Чужой файл ' + name)
-        return file
-    } catch (error) {
-        await file.close()
-        throw error
-    }
-}
-
-async function prepareDedup(dest, archiveId) {
-    const folder = await directory(join(dest, 'duplicates'))
+async function prepareDedup(dest, archiveId, report) {
+    const folder = await directory(join(dest, 'duplicates'), 0o777)
     const index = await createDuplicateIndex(dest, archiveId)
-    const report = await openJournal(dest, 'duplicates.jsonl', 'archiver-duplicates-v1')
     const owners = new Map()
-    try {
-        // Only compare stored paths with generated destinations. Never write through a log path.
-        for await (const line of report.readLines({ start: 0, autoClose: false })) {
-            const row = JSON.parse(line)
-            if (!row.duplicateTarget) continue
-            const previous = decodeRecord(dest, archiveId, row)
-            owners.set(previous.duplicateTarget, previous)
-        }
-        return { folder, index, report, owners, dest, archiveId }
-    } catch (error) {
-        await report.close()
-        throw error
+    for await (const line of report.readLines({ start: 0, autoClose: false })) {
+        const row = JSON.parse(line)
+        if (!row.duplicateTarget) continue
+        const previous = decodeRecord(dest, archiveId, row)
+        owners.set(previous.duplicateTarget, previous)
     }
+    return { folder, index, report, owners, dest, archiveId }
 }
 
 async function logDuplicate({ report, owners, dest, archiveId }, record) {
@@ -151,6 +114,7 @@ async function logDuplicate({ report, owners, dest, archiveId }, record) {
     if (record.status === 'skipped' && previous?.duplicateSource === record.source &&
         previous.originalTarget === record.originalTarget && previous.sha256 === record.sha256) return
     const row = {
+        operationId: record.operationId,
         sha256: record.sha256,
         bytes: record.bytes,
         originalSource: record.originalSource,
@@ -163,7 +127,7 @@ async function logDuplicate({ report, owners, dest, archiveId }, record) {
     owners.set(record.target, row)
 }
 
-export async function archive(src, dest, confirm, { dedup = false } = {}) {
+export async function archive(src, dest, confirm, { dedup = false, signal } = {}) {
     if ((await inspect(resolve(dest)))?.isSymbolicLink()) throw new Error('Назначение является ссылкой')
     dest = await canonical(resolve(dest))
     const inputs = Array.isArray(src) ? src : [src]
@@ -172,21 +136,38 @@ export async function archive(src, dest, confirm, { dedup = false } = {}) {
     if (!sources.length) throw new Error('Нет доступных источников')
     if (confirm && !await confirm({ sources, dest, omitted, dedup })) return
 
+    if (signal?.aborted) return
     // The user may have changed the destination while the prompt was open.
     if (await canonical(dest) !== dest) throw new Error('Назначение изменилось')
-    await mkdir(dest, { recursive: true })
-    return withArchiveLock(dest, () => runArchive(dest, sources, failures, dedup))
+    const created = await mkdir(dest, { recursive: true })
+    if (created) {
+        for (let dir = dest; dir !== dirname(created); dir = dirname(dir)) {
+            await syncDirectory(dirname(dir))
+        }
+    }
+    return withArchiveLock(dest, () => runArchive(dest, sources, failures, dedup, signal))
 }
 
-async function runArchive(dest, sources, failures, dedup) {
+async function runArchive(dest, sources, failures, dedup, signal) {
     const archiveId = await archiveIdentity(dest)
-    const manifest = await openJournal(dest, 'manifest.jsonl', 'archiver-v1')
+    const recovery = await recoveryState(dest, archiveId)
+    const pending = recovery.pending
+    const main = await openJournal(dest, 'manifest.jsonl', 'archiver-v1', archiveId, pending?.operationId)
+    const manifest = main.file
+    let report
+    let unsynced = 0
     let state
     const totals = { copied: 0, skipped: 0, failed: 0, warnings: 0 }
 
+    async function checkpoint() {
+        await report?.file.sync()
+        await manifest.sync()
+        unsynced = 0
+    }
+
     async function log(record) {
         if (state) {
-            if (record.originalTarget) await logDuplicate(state, record)
+            if (record.originalTarget && record.target) await logDuplicate(state, record)
             if (record.status === 'duplicate') {
                 totals.duplicates++
                 totals.duplicateBytes += record.bytes
@@ -196,6 +177,9 @@ async function runArchive(dest, sources, failures, dedup) {
         if (record.status !== 'duplicate') totals[record.status]++
         if (record.warning) totals.warnings++
         await manifest.writeFile(encodeRecord(dest, archiveId, record))
+        unsynced++
+        if (record.operationId || unsynced >= 100) await checkpoint()
+        if (record.operationId) await recovery.finish()
     }
 
     async function visit(folder) {
@@ -209,6 +193,7 @@ async function runArchive(dest, sources, failures, dedup) {
             return
         }
         for (const entry of entries) {
+            if (signal?.aborted) return
             if (!entry.isFile() && !entry.isDirectory()) continue
             const source = join(folder, entry.name)
             if (entry.isDirectory()) {
@@ -217,8 +202,9 @@ async function runArchive(dest, sources, failures, dedup) {
             }
             const record = { source }
             try {
-                Object.assign(record, await processFile(source, dest, record, state))
+                Object.assign(record, await processFile(source, dest, record, state, recovery))
             } catch (error) {
+                if (recovery.pending) throw error
                 record.status = 'failed'
                 record.error = error.message
                 console.error(source, error.message)
@@ -228,18 +214,36 @@ async function runArchive(dest, sources, failures, dedup) {
     }
 
     try {
+        if (dedup || pending?.status === 'duplicate') {
+            report = await openJournal(dest, 'duplicates.jsonl', 'archiver-duplicates-v1', archiveId, pending?.operationId)
+        }
+        if (pending) {
+            if (await recovery.published()) {
+                if (pending.status === 'duplicate' && !report.logged) {
+                    await logDuplicate({ report: report.file, owners: new Map(), dest, archiveId }, pending)
+                }
+                if (!main.logged) await manifest.writeFile(encodeRecord(dest, archiveId, pending))
+                await checkpoint()
+                console.warn('Проверена прерванная операция: ' + pending.target)
+            } else {
+                console.warn('Копирование не завершено. Источник для повтора: ' + pending.source)
+            }
+            await recovery.finish()
+        }
         if (dedup) {
-            state = await prepareDedup(dest, archiveId)
+            state = await prepareDedup(dest, archiveId, report.file)
             Object.assign(totals, { duplicates: 0, uniqueBytes: 0, duplicateBytes: 0 })
         }
         for (const failure of failures) await log(failure)
-        for (const source of sources) await visit(source)
-        await state?.report.sync()
-        await manifest.sync()
+        for (const source of sources) {
+            if (signal?.aborted) break
+            await visit(source)
+        }
+        await checkpoint()
         return totals
     } finally {
         try {
-            await state?.report.close()
+            await report?.file.close()
         } finally {
             await manifest.close()
         }

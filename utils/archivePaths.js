@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { lstat, open } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { directory, syncDirectory, writeNew } from './durableFiles.js'
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 const targetFields = ['target', 'originalTarget', 'duplicateTarget']
@@ -41,15 +42,7 @@ async function journalIdentity(root) {
 }
 
 export async function archiveDirectory(root) {
-    const folder = join(root, '.archiver')
-    try {
-        await mkdir(folder, { mode: 0o700 })
-    } catch (error) {
-        if (error.code !== 'EEXIST') throw error
-        if (!(await lstat(folder)).isDirectory()) throw new Error('Небезопасный каталог .archiver')
-    }
-
-    return folder
+    return directory(join(root, '.archiver'))
 }
 
 export async function archiveIdentity(root) {
@@ -70,14 +63,9 @@ export async function archiveIdentity(root) {
     }
 
     const id = await journalIdentity(root) ?? randomUUID()
-    const file = await open(path, 'wx', 0o600)
-    try {
-        await file.writeFile(JSON.stringify({ version: 2, id }) + '\n')
-        await file.sync()
-        return id
-    } finally {
-        await file.close()
-    }
+    await writeNew(path, JSON.stringify({ version: 2, id }) + '\n')
+    await syncDirectory(dirname(path))
+    return id
 }
 
 function checked(path) {

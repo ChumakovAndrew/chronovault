@@ -1,0 +1,92 @@
+import { randomUUID } from 'node:crypto'
+import { link, lstat, readFile, readdir, realpath, rename, unlink } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { decodeRecord, encodeRecord } from './archivePaths.js'
+import { checksum } from './checksum.js'
+import { directory, syncDirectory, writeNew } from './durableFiles.js'
+
+const partName = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.part$/
+
+async function inspect(path) {
+    try {
+        return await lstat(path)
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+    }
+}
+
+// Only one file is in flight. Retain its verified metadata until both logs are durable.
+export async function recoveryState(root, archiveId) {
+    const folder = await directory(join(root, '.archiver', 'temporary'))
+    const path = join(folder, 'pending.json')
+    const stats = await inspect(path)
+    let pending = null
+    if (stats) {
+        if (!stats.isFile() || stats.nlink !== 1) throw new Error('Небезопасный pending.json')
+        const raw = JSON.parse(await readFile(path, 'utf8'))
+        if (raw.archiveId !== archiveId || !partName.test(raw.operationId + '.part') ||
+            !['duplicate', 'copied'].includes(raw.status) || !/^[0-9a-f]{64}$/.test(raw.sha256) ||
+            (raw.status === 'duplicate' && typeof raw.originalTarget !== 'string') ||
+            typeof raw.source !== 'string' || !Number.isSafeInteger(raw.bytes) || raw.bytes < 0 ||
+            !/^(?:duplicates\/)?(?:unknown|\d{4}\/\d{2})\/[^/]+$/.test(raw.target) ||
+            (raw.status === 'duplicate') !== raw.target.startsWith('duplicates/')) {
+            throw new Error('Некорректный pending.json')
+        }
+        pending = decodeRecord(root, archiveId, raw)
+    }
+
+    // Ignore user files and temporary names from older versions outside this private folder.
+    for (const item of await readdir(folder, { withFileTypes: true })) {
+        if (!item.isFile() || !partName.test(item.name)) continue
+        if (pending && item.name === pending.operationId + '.part') continue
+        const recovery = await directory(join(root, '.archiver', 'recovery'))
+        const saved = join(recovery, randomUUID() + '.part')
+        await rename(join(folder, item.name), saved)
+        await syncDirectory(recovery)
+        await syncDirectory(folder)
+        console.warn('Незавершённая копия сохранена: ' + saved)
+    }
+
+    async function prepare(record) {
+        const temp = join(folder, randomUUID() + '.part')
+        await writeNew(temp, encodeRecord(root, archiveId, record))
+        await rename(temp, path)
+        pending = record
+        await syncDirectory(folder)
+    }
+
+    async function finish() {
+        await unlink(path)
+        pending = null
+        await syncDirectory(folder)
+    }
+
+    async function published() {
+        const parent = dirname(pending.target)
+        if (await realpath(parent) !== parent) throw new Error('Небезопасный путь восстановления')
+        const temporary = join(folder, pending.operationId + '.part')
+        const part = await inspect(temporary)
+        const target = await inspect(pending.target)
+        if (part && target && (part.dev !== target.dev || part.ino !== target.ino)) {
+            throw new Error('Путь восстановления уже занят: ' + pending.target)
+        }
+        const stats = target ?? part
+        if (!stats) return false
+        const candidate = target ? pending.target : temporary
+        if (!stats.isFile() || stats.size !== pending.bytes || await checksum(candidate) !== pending.sha256) {
+            throw new Error('Не удалось подтвердить незавершённую копию: ' + candidate)
+        }
+        if (!target) {
+            if (part.nlink !== 1) throw new Error('Небезопасная временная копия')
+            await link(temporary, pending.target)
+        }
+        await syncDirectory(parent)
+        if (part) {
+            await unlink(temporary)
+            await syncDirectory(folder)
+        }
+        return true
+    }
+
+    return { folder, prepare, finish, published, get pending() { return pending } }
+}

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { link, lstat, open, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { syncDirectory } from './durableFiles.js'
 
 async function digestFile(input, output) {
     const hash = createHash('sha256')
@@ -28,8 +29,10 @@ function checkSource(before, after) {
 
 // Both parent directories must be trusted and already exist.
 // The destination filesystem must support hard links for exclusive publication.
-export async function copyFileSafe(source, destination, initialStats) {
-    const temporary = join(dirname(destination), '.' + randomUUID() + '.part')
+export async function copyFileSafe(source, destination, initialStats, operation) {
+    const temporary = operation
+        ? join(operation.folder, operation.operationId + '.part')
+        : join(dirname(destination), '.' + randomUUID() + '.part')
     const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
         const before = await input.stat({ bigint: true })
@@ -52,13 +55,21 @@ export async function copyFileSafe(source, destination, initialStats) {
             checkSource(before, await lstat(source, { bigint: true }))
 
             // Only the verified temporary copy is linked, never the original.
-            await link(temporary, destination)
+            await operation?.prepare(original)
+            try {
+                await link(temporary, destination)
+            } catch (error) {
+                await operation?.cancel()
+                throw error
+            }
+            await syncDirectory(dirname(destination))
             return original
         } finally {
             try {
                 await output.close()
             } finally {
                 await unlink(temporary)
+                await syncDirectory(dirname(temporary))
             }
         }
     } finally {

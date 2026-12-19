@@ -1,0 +1,89 @@
+import { randomUUID } from 'node:crypto'
+import { isUtf8 } from 'node:buffer'
+import { constants } from 'node:fs'
+import { lstat, open, rename } from 'node:fs/promises'
+import { join } from 'node:path'
+import { directory, syncDirectory, writeNew } from './durableFiles.js'
+
+// Preserve raw bytes, including malformed UTF-8, in the backup. Do not buffer the whole journal.
+async function* scan(file, name, header, state, rewrite = false) {
+    let first = true
+    let tail = Buffer.alloc(0)
+    function valid(line) {
+        if (first) {
+            first = false
+            if (!line.equals(header)) throw new Error('Чужой файл ' + name)
+            return true
+        }
+        let row
+        if (isUtf8(line)) {
+            try {
+                row = JSON.parse(line.toString())
+            } catch (error) {
+                if (!(error instanceof SyntaxError)) throw error
+            }
+        }
+        if (!row || typeof row !== 'object' || Array.isArray(row)) {
+            state.invalid++
+            return false
+        }
+        if (row.archiveId && row.archiveId !== state.archiveId) throw new Error('Журнал относится к другому архиву')
+        if (state.operationId && row.operationId === state.operationId) state.logged = true
+        return true
+    }
+
+    for await (const chunk of file.createReadStream({ start: 0, autoClose: false })) {
+        const data = tail.length ? Buffer.concat([tail, chunk]) : chunk
+        let start = 0
+        let end
+        const lines = []
+        while ((end = data.indexOf(10, start)) !== -1) {
+            if (valid(data.subarray(start, end)) && rewrite) lines.push(data.subarray(start, end + 1))
+            start = end + 1
+        }
+        tail = data.subarray(start)
+        if (lines.length) yield Buffer.concat(lines)
+    }
+    if (tail.length) {
+        state.unterminated = true
+        if (valid(tail) && rewrite) yield Buffer.concat([tail, Buffer.from('\n')])
+    }
+    if (first) throw new Error('Пустой журнал ' + name)
+}
+
+async function repair(root, file, name, header, state) {
+    const recovery = await directory(join(root, '.archiver', 'recovery'))
+    const backup = join(recovery, name + '.' + randomUUID() + '.bak')
+    await writeNew(backup, file.createReadStream({ start: 0, autoClose: false }))
+    await syncDirectory(recovery)
+    const temporary = join(recovery, randomUUID() + '.part')
+    await writeNew(temporary, scan(file, name, header, { ...state }, true))
+    await rename(temporary, join(root, name))
+    await syncDirectory(root)
+    await syncDirectory(recovery)
+    console.warn('Восстановлен ' + name + '. Повреждённых строк: ' + state.invalid + '. Резервная копия: ' + backup)
+}
+
+// Must run under the archive lock before the duplicate index reads either journal.
+export async function openJournal(root, name, format, archiveId, operationId) {
+    const path = join(root, name)
+    const header = Buffer.from(JSON.stringify({ format }))
+    try {
+        await writeNew(path, Buffer.concat([header, Buffer.from('\n')]))
+        await syncDirectory(root)
+    } catch (error) {
+        if (error.code !== 'EEXIST') throw error
+    }
+    const stats = await lstat(path)
+    if (!stats.isFile() || stats.nlink !== 1) throw new Error('Небезопасный журнал')
+    const state = { archiveId, operationId, invalid: 0, unterminated: false, logged: false }
+    const input = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    try {
+        for await (const _ of scan(input, name, header, state)) { /* validation only */ }
+        if (state.invalid || state.unterminated) await repair(root, input, name, header, state)
+    } finally {
+        await input.close()
+    }
+    const file = await open(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW)
+    return { file, logged: state.logged }
+}
