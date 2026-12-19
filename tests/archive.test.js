@@ -20,9 +20,7 @@ async function setup(t) {
 }
 
 function cli(src, dest, input = 'yes\n') {
-    return spawnSync(process.execPath, ['main.js', '-src', src, '-dest', dest], {
-        input, encoding: 'utf8', timeout: 20000
-    })
+    return multiCli(['-src', src, '-dest', dest], input)
 }
 
 test('CLI confirmation, EXIF, conflicts, duplicate, symlink, unknown and restart', async t => {
@@ -108,4 +106,63 @@ test('interrupted writer leaves only a temporary file and CLI can retry', async 
     const result = cli(src, dest)
     assert.equal(result.status, 0, result.stderr)
     assert.equal(await readFile(target, 'utf8'), 'original')
+})
+
+function multiCli(args, input = 'yes\n') {
+    return spawnSync(process.execPath, ['main.js', ...args], {
+        input, encoding: 'utf8', timeout: 20000
+    })
+}
+
+test('mixed sources preserve order, collapse nested paths and share one manifest', async t => {
+    const { src, dest } = await setup(t)
+    const parent = join(src, '..')
+    const child = join(src, 'child')
+    const second = join(parent, 'мои фото 2')
+    const third = join(parent, 'third')
+    const list = join(parent, 'paths.txt')
+    for (const dir of [child, second, third]) await mkdir(dir)
+    await writeFile(join(child, 'same.txt'), 'aaa')
+    await writeFile(join(second, 'same.txt'), 'bbb')
+    await writeFile(join(third, 'same.txt'), 'aaa')
+    await writeFile(list, '\uFEFFмои фото\r\n\r\nмои фото 2\r\nthird\r\n')
+    const args = ['-src', child, '-src', src, '-sources', list, '-dest', dest]
+    const result = multiCli(args)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout.split('(yes/no)').length, 2)
+    assert.match(result.stdout, /вложенных путей: 2/)
+    assert.match(result.stdout, /copied: 2, skipped: 1, failed: 0/)
+    assert.equal(await readFile(join(dest, 'unknown', 'same.txt'), 'utf8'), 'aaa')
+    assert.equal(await readFile(join(dest, 'unknown', 'same_1.txt'), 'utf8'), 'bbb')
+    const retry = multiCli(['-sources', list, '-dest', dest])
+    assert.equal(retry.status, 0, retry.stderr)
+    assert.match(retry.stdout, /copied: 0, skipped: 3/)
+    const lines = (await readFile(join(dest, 'manifest.jsonl'), 'utf8')).trim().split('\n')
+    assert.equal(lines.length, 7)
+})
+
+test('missing source is logged without blocking other roots', async t => {
+    const { src, dest } = await setup(t)
+    const missing = join(src, '..', 'missing')
+    await writeFile(join(src, 'file.txt'), 'hello')
+    const result = multiCli(['-src', missing, '-src', src, '-dest', dest])
+    assert.equal(result.status, 1)
+    assert.match(result.stdout, /copied: 1, skipped: 0, failed: 1/)
+    const lines = (await readFile(join(dest, 'manifest.jsonl'), 'utf8')).trim().split('\n')
+    assert.equal(JSON.parse(lines[1]).source, missing)
+    assert.equal(await readFile(join(dest, 'unknown', 'file.txt'), 'utf8'), 'hello')
+})
+
+test('invalid list, unavailable roots and late overlap cause no writes', async t => {
+    const { src, dest } = await setup(t)
+    const list = join(src, 'empty.txt')
+    await writeFile(list, '  \n\r\n')
+    const missing = join(src, 'missing')
+    for (const args of [['-sources', list], ['-sources', missing], ['-src', missing],
+        ['-src', src, '-src', join(src, '..')], ['-src', src, '-src']]) {
+        const result = multiCli([...args, '-dest', dest])
+        assert.equal(result.status, 1, result.stderr)
+        assert.doesNotMatch(result.stdout, /yes\/no/)
+        await assert.rejects(stat(dest), { code: 'ENOENT' })
+    }
 })

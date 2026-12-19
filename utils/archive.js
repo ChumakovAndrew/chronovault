@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
-import { basename, dirname, join, parse, resolve, sep } from 'node:path'
+import { basename, dirname, join, parse, resolve } from 'node:path'
+import { resolveSources } from '../helpers/resolveSources.js'
 import { copyFileSafe } from './copyFileSafe.js'
 import { readMetadata } from './readMetadata.js'
 
@@ -115,44 +116,59 @@ async function openManifest(dest) {
     }
 }
 
-export async function archive(src, dest) {
-    if (!(await lstat(resolve(src))).isDirectory()) throw new Error('Нужен каталог источника')
-    src = await realpath(resolve(src))
+export async function archive(src, dest, confirm) {
     if ((await inspect(resolve(dest)))?.isSymbolicLink()) throw new Error('Назначение является ссылкой')
     dest = await canonical(resolve(dest))
-    if (src === dest || src.startsWith(join(dest, sep)) || dest.startsWith(join(src, sep))) {
-        throw new Error('Каталоги не должны пересекаться')
-    }
+    const inputs = Array.isArray(src) ? src : [src]
+    const { sources, failures, omitted } = await resolveSources(inputs, dest)
+    for (const failure of failures) console.error(failure.source, failure.error)
+    if (!sources.length) throw new Error('Нет доступных источников')
+    if (confirm && !await confirm({ sources, dest, omitted })) return
+
+    // The user may have changed the destination while the prompt was open.
+    if (await canonical(dest) !== dest) throw new Error('Назначение изменилось')
     await mkdir(dest, { recursive: true })
     const manifest = await openManifest(dest)
     const totals = { copied: 0, skipped: 0, failed: 0, warnings: 0 }
 
-    async function visit(folder, entries) {
+    async function log(record) {
+        totals[record.status]++
+        if (record.warning) totals.warnings++
+        await manifest.writeFile(JSON.stringify(record) + '\n')
+    }
+
+    async function visit(folder) {
+        let entries
+        try {
+            if (!(await lstat(folder)).isDirectory()) throw new Error('Нужен каталог источника')
+            entries = await readdir(folder, { withFileTypes: true })
+        } catch (error) {
+            console.error(folder, error.message)
+            await log({ source: folder, status: 'failed', error: error.message })
+            return
+        }
         for (const entry of entries) {
             if (!entry.isFile() && !entry.isDirectory()) continue
             const source = join(folder, entry.name)
+            if (entry.isDirectory()) {
+                await visit(source)
+                continue
+            }
             const record = { source }
-            let children
             try {
-                if (entry.isDirectory()) children = await readdir(source, { withFileTypes: true })
-                else Object.assign(record, await processFile(source, dest, record))
+                Object.assign(record, await processFile(source, dest, record))
             } catch (error) {
                 record.status = 'failed'
                 record.error = error.message
                 console.error(source, error.message)
             }
-            if (children) {
-                await visit(source, children)
-                continue
-            }
-            totals[record.status]++
-            if (record.warning) totals.warnings++
-            await manifest.writeFile(JSON.stringify(record) + '\n')
+            await log(record)
         }
     }
 
     try {
-        await visit(src, await readdir(src, { withFileTypes: true }))
+        for (const failure of failures) await log(failure)
+        for (const source of sources) await visit(source)
         await manifest.sync()
         return totals
     } finally {

@@ -3,27 +3,26 @@ import { getArgs } from './helpers/args.helper.js'
 import { archive } from './utils/archive.js'
 import { closeMetadataReader } from './utils/readMetadata.js'
 
-async function main() {
-    const { src, dest } = getArgs(process.argv)
-    if (typeof src !== 'string' || !src.trim() || typeof dest !== 'string' || !dest.trim()) {
-        throw new Error('Запуск: node main.js -src /photos -dest /archive')
-    }
-
+async function confirm({ sources, dest, omitted }) {
+    console.log('Источники (' + sources.length + ')')
+    for (const source of sources) console.log('  ' + source)
+    if (omitted) console.log('Исключено повторных и вложенных путей:', omitted)
     const rl = createInterface({ input: process.stdin, output: process.stdout })
     try {
-        const answer = await rl.question('Копировать ' + src + ' → ' + dest + '? (yes/no) ')
-        if (answer.trim().toLowerCase() !== 'yes') return
+        const answer = await rl.question('Копировать в ' + dest + '? (yes/no) ')
+        return answer.trim().toLowerCase() === 'yes'
     } finally {
         rl.close()
     }
-
-    const totals = await archive(src, dest)
-    console.log(totals)
-    if (totals.failed) process.exitCode = 1
 }
 
 try {
-    await main()
+    const { sources, dest } = await getArgs(process.argv)
+    const totals = await archive(sources, dest, confirm)
+    if (totals) {
+        console.log(totals)
+        if (totals.failed) process.exitCode = 1
+    }
 } catch (error) {
     console.error(error.message)
     process.exitCode = 1
