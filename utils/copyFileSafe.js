@@ -28,13 +28,14 @@ function checkSource(before, after) {
 
 // Both parent directories must be trusted and already exist.
 // The destination filesystem must support hard links for exclusive publication.
-export async function copyFileSafe(source, destination) {
+export async function copyFileSafe(source, destination, initialStats) {
     const temporary = join(dirname(destination), '.' + randomUUID() + '.part')
     const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
         const before = await input.stat({ bigint: true })
         if (!before.isFile()) throw new Error('Expected a regular file')
 
+        if (initialStats) checkSource(initialStats, before)
         const output = await open(temporary, 'wx+', 0o600)
         try {
             const original = await digestFile(input, output)
@@ -45,7 +46,7 @@ export async function copyFileSafe(source, destination) {
                 throw new Error('Copy verification failed')
             }
 
-            await output.utimes(Number(before.atimeNs) / 1e9, Number(before.mtimeNs) / 1e9)
+            await output.utimes(Number((initialStats ?? before).atimeNs) / 1e9, Number(before.mtimeNs) / 1e9)
             await output.sync()
             checkSource(before, await input.stat({ bigint: true }))
             checkSource(before, await lstat(source, { bigint: true }))
