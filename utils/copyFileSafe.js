@@ -4,7 +4,7 @@ import { link, lstat, open, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { syncDirectory } from './durableFiles.js'
 
-async function digestFile(input, output) {
+async function digestFile(input, output, progress) {
     const hash = createHash('sha256')
     const buffer = Buffer.allocUnsafe(1024 * 1024)
     let position = 0
@@ -16,6 +16,7 @@ async function digestFile(input, output) {
         const chunk = buffer.subarray(0, bytesRead)
         hash.update(chunk)
         if (output) await output.writeFile(chunk)
+        progress?.advance(bytesRead, Boolean(output))
     }
 
     return { bytes: position, sha256: hash.digest('hex') }
@@ -41,9 +42,12 @@ export async function copyFileSafe(source, destination, initialStats, operation)
         if (initialStats) checkSource(initialStats, before)
         const output = await open(temporary, 'wx+', 0o600)
         try {
-            const original = await digestFile(input, output)
+            const progress = operation?.progress
+            progress?.stage('Копирование', source, Number(before.size))
+            const original = await digestFile(input, output, progress)
             await output.sync()
-            const copy = await digestFile(output)
+            progress?.stage('Проверка SHA-256', source, Number(before.size))
+            const copy = await digestFile(output, null, progress)
             if (BigInt(original.bytes) !== before.size ||
                 copy.bytes !== original.bytes || copy.sha256 !== original.sha256) {
                 throw new Error('Copy verification failed')

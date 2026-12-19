@@ -1,11 +1,14 @@
 import { createInterface } from 'node:readline/promises'
+import { createProgress } from './utils/progress.js'
 import { getArgs } from './helpers/args.helper.js'
 import { archive } from './utils/archive.js'
 import { closeMetadataReader } from './utils/readMetadata.js'
 
 const stop = new AbortController()
+const progress = createProgress()
 function interrupt(signal) {
     if (stop.signal.aborted) return
+    progress?.clear()
     process.exitCode = signal === 'SIGINT' ? 130 : 143
     console.error('Остановка после текущей операции. Дождитесь закрытия журналов.')
     stop.abort()
@@ -31,7 +34,8 @@ async function confirm({ sources, dest, omitted, dedup, free }) {
 
 try {
     const { sources, dest, dedup, mounts } = await getArgs(process.argv)
-    const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal })
+    const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal, progress })
+        .finally(() => progress?.stop())
     if (totals) {
         console.log(totals)
         if (!stop.signal.aborted && totals.failed) process.exitCode = 1
