@@ -4,7 +4,8 @@ import { parse } from 'node:path'
 const candidates = [
     'EXIF:DateTimeOriginal', 'XMP:DateTimeOriginal', 'QuickTime:CreationDate',
     'QuickTime:DateTimeOriginal', 'PNG:CreationTime', 'EXIF:CreateDate', 'XMP:CreateDate',
-    'QuickTime:CreateDate', 'QuickTime:MediaCreateDate', 'QuickTime:TrackCreateDate'
+    'QuickTime:CreateDate', 'QuickTime:MediaCreateDate', 'QuickTime:TrackCreateDate',
+    'PDF:CreateDate', 'XML:CreateDate'
 ]
 
 function validOffset(value) {
@@ -33,29 +34,42 @@ function validDate(date, time) {
 }
 
 export function dateFromFilename(path) {
-    const { name } = parse(path)
-    const full = /^(?:Screenshot from )?(\d{4})-(\d{2})-(\d{2})[ _](\d{2})-(\d{2})-(\d{2})$/i.exec(name)
-        ?? /^(?:Screenshot|IMG|VID)_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})$/i.exec(name)
-    const match = full ?? /^IMG-(\d{4})(\d{2})(\d{2})-WA\d+$/i.exec(name)
+    const { name, ext } = parse(path)
+    // Only interpret a complete numeric media basename as Unix seconds, in UTC.
+    if (/^[1-9]\d{9}$/.test(name) && /^\.(?:jpe?g|png|webp|heic|mp4|mov)$/i.test(ext)) {
+        const iso = new Date(Number(name) * 1000).toISOString()
+        return {
+            source: 'UnixFileName', date: iso.slice(0, 10), time: iso.slice(11, 19),
+            subsecond: null, offset: '+00:00'
+        }
+    }
+
+    const full = /^(?:Screenshot from |photo_)?(\d{4})-(\d{2})-(\d{2})[ _](\d{2})-(\d{2})-(\d{2})$/i.exec(name)
+        ?? /^(?:(?:Screenshot|IMG|VID)_)?(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_\d{3})?$/i.exec(name)
+        ?? /^Screenshot_(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})_.+$/i.exec(name)
+        ?? /^Screenshot (\d{4})-(\d{2})-(\d{2}) (\d{2})(\d{2})(\d{2})$/i.exec(name)
+    const legacy = /^(\d{4})-(\d{2})-(\d{2})_\d+$/.exec(name)
+    const match = full ?? legacy ?? /^IMG-(\d{4})(\d{2})(\d{2})-WA\d+$/i.exec(name)
     if (!match) return null
     const date = match.slice(1, 4).join('-')
     const time = full ? full.slice(4).join(':') : null
     if (!validDate(date, time)) return null
-    return { source: 'FileName', date, time, subsecond: null, offset: null }
+    return { source: legacy ? 'ArchiveFileName' : 'FileName', date, time, subsecond: null, offset: null }
 }
 
 export function resolveCaptureDate(tags, path) {
     for (const source of candidates) {
         const value = source === 'PNG:CreationTime' ? normalizePng(tags[source]) : tags[source]
-        const match = /^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$/.exec(value)
+        const match = /^(\d{4})([:-])(\d{2})\2(\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d\d(?::\d\d)?)?$/.exec(value)
         if (!match) continue
-        const [, year, month, day, time, fraction, zone] = match
+        const [, year, , month, day, time, fraction, zone] = match
         const date = [year, month, day].join('-')
         if (!validDate(date, time)) continue
 
         const original = source === 'EXIF:DateTimeOriginal'
         const exif = source.startsWith('EXIF:')
-        const offset = zone ?? (exif ? tags[original ? 'EXIF:OffsetTimeOriginal' : 'EXIF:OffsetTimeDigitized'] : null)
+        const explicit = zone?.length === 3 ? zone + ':00' : zone
+        const offset = explicit ?? (exif ? tags[original ? 'EXIF:OffsetTimeOriginal' : 'EXIF:OffsetTimeDigitized'] : null)
         const digits = fraction ?? (exif ? tags[original ? 'EXIF:SubSecTimeOriginal' : 'EXIF:SubSecTimeDigitized'] : null)
         return {
             source, date, time,

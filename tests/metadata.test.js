@@ -137,3 +137,45 @@ test('ExifTool reads the PNG Creation Time text chunk before falling back to the
         offset: '+03:00', subsecond: null
     })
 })
+
+test('archive inode is not a clock and a numeric media name uses Unix seconds in UTC', () => {
+    assert.deepEqual(resolveCaptureDate({}, '2016-04-16_562949953423130.jpg'), {
+        source: 'ArchiveFileName', date: '2016-04-16', time: null, subsecond: null, offset: null
+    })
+    assert.deepEqual(resolveCaptureDate({}, '1461916431.jpg'), {
+        source: 'UnixFileName', date: '2016-04-29', time: '07:53:51', subsecond: null, offset: '+00:00'
+    })
+    for (const name of ['1461916431.txt', '123456.jpg', '2019-02-29_123.png', 'IMG_20200608_250001_512.jpg']) {
+        assert.equal(resolveCaptureDate({}, name), null)
+    }
+})
+
+test('camera, app and screenshot names preserve the local calendar and clock', () => {
+    for (const name of ['IMG_20200608_193039_512.jpg', 'Screenshot_20200608-193039_Chrome.jpg',
+        '20200608_193039.jpg', 'photo_2020-06-08_19-30-39.jpg', 'Screenshot 2020-06-08 193039.png']) {
+        assert.deepEqual(resolveCaptureDate({}, name), {
+            source: 'FileName', date: '2020-06-08', time: '19:30:39', subsecond: null, offset: null
+        })
+    }
+})
+
+test('document creation takes precedence over filename, but modification does not', () => {
+    for (const tag of ['PDF:CreateDate', 'XML:CreateDate']) {
+        const result = resolveCaptureDate({ [tag]: '2019-04-17T10:49:00Z' }, '2020-02-21_567.docx')
+        assert.equal(result.source, tag)
+        assert.equal(result.date, '2019-04-17')
+        assert.equal(result.offset, '+00:00')
+    }
+    assert.equal(resolveCaptureDate({ 'PDF:ModifyDate': '2020:01:01 00:00:00' }), null)
+    assert.equal(resolveCaptureDate({ 'PDF:CreateDate': '2019-04:17T10:49:00Z' }), null)
+    assert.equal(resolveCaptureDate({ 'PDF:CreateDate': '2019-02-29T10:49:00Z' }, '2020-02-21_567.pdf').date, '2020-02-21')
+})
+
+test('pdfinfo shortened offsets do not cause fallback to the archive filename', () => {
+    for (const zone of ['+03', '-05']) {
+        const result = resolveCaptureDate({ 'PDF:CreateDate': '2021-12-31T23:58:59' + zone }, '2022-01-01_123.pdf')
+        assert.equal(result.source, 'PDF:CreateDate')
+        assert.equal(result.date, '2021-12-31')
+        assert.equal(result.offset, zone + ':00')
+    }
+})
