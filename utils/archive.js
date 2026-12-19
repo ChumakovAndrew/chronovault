@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { checksum } from './checksum.js'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, parse, resolve } from 'node:path'
@@ -27,17 +27,6 @@ async function directory(path) {
     }
     if (!(await lstat(path)).isDirectory()) throw new Error('Небезопасный каталог ' + path)
     return path
-}
-
-async function checksum(path) {
-    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
-    try {
-        const hash = createHash('sha256')
-        for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk)
-        return hash.digest('hex')
-    } finally {
-        await file.close()
-    }
 }
 
 async function copyUnique(source, folder, stats) {
