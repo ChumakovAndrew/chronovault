@@ -5,6 +5,23 @@ function unavailable(error) {
     return ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENODEV'].includes(error.code)
 }
 
+async function diskType(disk) {
+    try {
+        const subsystem = basename(await realpath(join(disk, 'device/subsystem')))
+        if (subsystem === 'nvme' || subsystem === 'nvme-subsystem') return 'NVMe'
+        // Flash drives can also report rotational=0. Only classify direct ATA disks here.
+        if (subsystem !== 'scsi' || !/\/ata\d+\//.test(disk)) return 'unknown'
+        if ((await readFile(join(disk, 'device/type'), 'utf8')).trim() !== '0') return 'unknown'
+        const rotational = (await readFile(join(disk, 'queue/rotational'), 'utf8')).trim()
+        if (rotational === '1') return 'HDD'
+        if (rotational === '0') return 'SSD'
+        return 'unknown'
+    } catch (error) {
+        if (unavailable(error)) return 'unknown'
+        throw error
+    }
+}
+
 // Resolve a directly mapped disk or partition. Filesystem IDs can also be synthetic.
 export async function resolveBlockDevice(deviceId, sys = '/sys') {
     if (!/^\d+:\d+$/.test(deviceId)) return null
@@ -16,7 +33,7 @@ export async function resolveBlockDevice(deviceId, sys = '/sys') {
         const disk = partition ? dirname(node) : node
         if (disk.startsWith(join(sys, 'devices/virtual') + '/')) return null
         if (partition && !/^DEVTYPE=disk$/m.test(await readFile(join(disk, 'uevent'), 'utf8'))) return null
-        return { name: basename(node), disk: basename(disk) }
+        return { name: basename(node), disk: basename(disk), type: await diskType(disk) }
     } catch (error) {
         if (unavailable(error)) return null
         throw error
