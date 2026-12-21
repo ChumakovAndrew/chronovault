@@ -1,427 +1,234 @@
-# ChronoVault 1.1.1
+# ChronoVault
 
-Консольная утилита для сортировки фотографий, видео и других файлов. ChronoVault обходит одну или несколько папок со всеми подпапками, создаёт независимые копии в общем архиве и проверяет их по SHA-256. Оригиналы остаются на месте.
+![Linux](https://img.shields.io/badge/platform-Linux-334155)
+![Node.js 22 or later](https://img.shields.io/badge/Node.js-22%2B-43853D)
+![ISC license](https://img.shields.io/badge/license-ISC-2563eb)
 
-Файлы с известной датой попадают в папки `год/месяц`, остальные — в `unknown/`. Исходные имена сохраняются, пока нет конфликта. **Копируются все обычные файлы** в выбранных папках, включая скрытые. Фильтра по расширению нет.
+ChronoVault copies files from one or more directories into a single archive,
+groups them by year and month, and verifies each new copy with SHA-256.
+Your originals stay in place.
 
-> **Перед запуском с внешним диском** проверьте, что он подключён и смонтирован. Для записи архива нужна файловая система с поддержкой жёстких ссылок, например ext4. **exFAT и FAT32 подходят только как источники.** Укажите точку монтирования через `-mount`, чтобы программа остановилась, если её нет в таблице монтирования Linux.
+Use it to bring together photos, videos, documents, and other files from
+several drives. **Every regular file in the source tree is eligible, including
+hidden files.** Start with a small folder you have reviewed.
 
-## Установка
+[Quick start](#quick-start) · [Options](#options) · [Duplicates](#duplicates) · [Recovery](#recovery) · [Troubleshooting](#troubleshooting)
 
-Команды ниже рассчитаны на Linux и Bash. Выполняйте их в корне проекта, где лежит `package.json`.
+## Quick start
 
-- Используйте поддерживаемую LTS-версию Node.js 22 или новее и npm.
-- Для блокировки архива нужен `flock` из пакета `util-linux` в PATH.
-- На Linux нужен Perl. Версию ExifTool для вашей платформы установит npm вместе с `exiftool-vendored`. Не отключайте необязательные зависимости.
+From the repository root on Linux, use Node.js 22 or newer, npm, Perl
+(for the bundled ExifTool), and `flock` from util-linux. The destination
+must support hard links, as ext4 does. Use FAT32 and exFAT only as sources.
 
 ```bash
-node --version
-npm --version
-perl -v
-flock --version
 npm ci
-```
-
-`npm ci` устанавливает версии из `package-lock.json` и пересоздаёт `node_modules`. Повторять установку перед каждым запуском не требуется.
-
-## Первый запуск
-
-Для первой проверки выберите небольшую папку. Подставьте свои пути вместо примеров.
-
-```bash
+npm start -- --help
 npm start -- -src "$HOME/Photos" -dest "$HOME/PhotoArchive"
 ```
 
-Можно запустить ту же команду напрямую через Node.js.
+Choose separate, non-overlapping directories. Review the listed sources,
+destination, and available space. Enter `yes` to copy or `no` to cancel.
+In an interactive terminal, the progress display shows the current file,
+copy and verification progress, throughput, and elapsed time.
+
+To install the command from this checkout without a registry release,
+use a user-writable npm prefix. The examples below assume this installation.
 
 ```bash
-node main.js -src "$HOME/Photos" -dest "$HOME/PhotoArchive"
+npm install --global --prefix "$HOME/.local" .
+export PATH="$HOME/.local/bin:$PATH"
+chronovault --version
+chronovault --help
 ```
 
-Программа покажет доступные источники и запросит подтверждение один раз для всей операции. Пользователь `andrew` увидит такой запрос.
+Keep the checkout in place because npm can link to it. To run directly
+from the checkout instead, replace `chronovault` with `npm start --`.
 
-```text
-Источники (1)
-  /home/andrew/Photos
-Доступно на диске назначения (байт): 53687091200
-Копировать в /home/andrew/PhotoArchive? (yes/no)
-```
+## Options
 
-Проверьте пути. Введите `yes` и нажмите Enter, чтобы начать. Регистр букв не важен. Пустой ответ, `no` и любой другой текст отменяют запуск до создания архива. Отдельного режима предварительного расчёта нет.
+Supply at least one source and one destination. Quote paths containing spaces.
 
-### Прогресс в терминале
+| Option | Purpose |
+| --- | --- |
+| `-src DIR` | Scan a directory recursively. Repeat for multiple sources. |
+| `-sources FILE` | Read one path per line. Relative paths start at the list file's directory. Blank lines are ignored. |
+| `-dest DIR` | Set the archive root. Specify once. |
+| `-dedup` | Find exact matches across the main archive and copy duplicates separately. |
+| `-mount DIR` | Require this exact mount point for a source or destination. Repeat for multiple drives. |
+| `--help` | Show usage and exit. |
+| `--version` | Print the package version and exit. |
 
-После подтверждения ChronoVault обновляет индикатор каждые 250 мс. Например,
-при копировании видео вы увидите такой экран.
-
-```text
-Источник: /mnt/camera/DCIM
-Файл: video.mp4
-Копирование 60% [████████████░░░░░░░░]  600.0 MiB / 1000.0 MiB
-Обработано 32  Копий 25  Дубликатов 2  Пропусков 5  Ошибок 0
-00:01:12  Готовые копии 4.2 GiB  Запись 112.0 MiB/с
-```
-
-Процент относится к текущему этапу одного файла. После записи начинается
-проверка SHA-256 со своей шкалой. Скорость показывает объём записи за
-последний интервал и может упасть до нуля во время проверки. Объём готовых
-копий учитывает завершённые файлы и физические дубликаты за этот запуск.
-
-Предварительного обхода нет, поэтому общий процент и оставшееся время
-не рассчитываются. Короткие этапы могут пройти между обновлениями.
-Индикатор выводится в `stderr` и отключается при перенаправлении этого
-потока или `TERM=dumb`. Итоговые счётчики остаются в `stdout`.
-
-### Как выглядит результат
-
-Допустим, две камеры сохранили разные фотографии с одинаковым именем, обе сняты в феврале 2024 года. У скриншота нет подходящей даты.
-
-```text
-Photos/                           PhotoArchive/
-├── Камера/                       ├── 2024/
-│   └── IMG_001.jpg               │   └── 02/
-├── Телефон/                      │       ├── IMG_001.jpg
-│   └── IMG_001.jpg               │       └── IMG_001_1.jpg
-└── screenshot.png                ├── unknown/
-                                  │   └── screenshot.png
-                                  └── manifest.jsonl
-```
-
-Вложенность исходных папок в архиве не сохраняется. Соответствие между полными путями оригиналов и копий можно найти в [журнале](#журнал-операций).
-
-## Параметры
-
-| Параметр | Что указать | Сколько раз |
-| --- | --- | --- |
-| `-src` | Папку с исходными файлами | Можно повторять |
-| `-sources` | Текстовый файл со списком папок | Можно повторять и сочетать с `-src` |
-| `-dest` | Общую папку архива | Ровно один раз |
-| `-mount` | Обязательную точку монтирования источника или архива | Можно повторять, параметр необязателен |
-| `-dedup` | Отдельно сохранять точные дубликаты, без значения | Необязательно, один раз |
-
-Укажите хотя бы один источник. Используйте один дефис перед именем параметра. В команде `npm start --` двойной дефис передаёт следующие аргументы программе. Пути с пробелами в командной строке заключайте в кавычки. Если имя начинается с дефиса, используйте путь вида `./-photos`.
-
-### Несколько папок и дисков
+Combine a list with individual directories. Repeated or nested source paths
+are filtered so that each tree is scanned once.
 
 ```bash
-npm start -- \
-  -src "$HOME/Фото с телефона" \
-  -src "/mnt/camera/DCIM" \
-  -src "/mnt/old-disk/Photos" \
-  -dest "$HOME/PhotoArchive"
+chronovault -src "$HOME/Photos" -sources "$HOME/sources.txt" -dest "$HOME/PhotoArchive"
 ```
 
-Архиватор обрабатывает источники последовательно. Все они используют один журнал и общие счётчики. Повторные пути и папки, уже входящие в другой источник, исключаются независимо от порядка аргументов. Символические ссылки внутри дерева пропускаются.
+### External drives
 
-### Список в файле
-
-Для длинного списка создайте текстовый файл `sources.txt` в UTF-8. Укажите по одному пути на строку **без кавычек**, даже если в названии есть пробелы.
-
-```text
-/home/andrew/Фото с телефона
-/mnt/camera/DCIM
-/mnt/old-disk/Photos
-
-./scans
-```
-
-```bash
-npm start -- -sources ./sources.txt -dest "$HOME/PhotoArchive"
-```
-
-- Внутри списка относительные пути отсчитываются от папки, где лежит файл списка. Например, в `/home/andrew/lists/sources.txt` строка `./scans` означает `/home/andrew/lists/scans`.
-- В командной строке относительные пути отсчитываются от текущего каталога.
-- Пустые строки игнорируются, пробелы по краям удаляются. Внутри списка нет подстановки переменных окружения, домашнего каталога, масок и комментариев. Используйте реальные пути.
-- Храните список вне исходных папок, иначе его тоже скопируют. Программного ограничения на число источников нет. Список помогает обойти ограничение длины команды в ОС, но пути хранятся в памяти.
-
-Можно добавить к списку ещё одну папку только для текущего запуска.
-
-```bash
-npm start -- -sources ./sources.txt -src "/mnt/usb/DCIM" -dest "$HOME/PhotoArchive"
-```
-
-### Копирование на внешний диск
-
-Перед запуском проверьте точку монтирования, тип файловой системы и свободное место. В примере диск смонтирован в `/mnt/backup`.
+Check the device identity and filesystem before confirming. A mounted path
+alone cannot tell ChronoVault whether you connected the intended drive.
 
 ```bash
 findmnt --mountpoint /mnt/backup
-df -hT /mnt/backup
 ```
 
-Убедитесь, что вывод относится к нужному диску. Если `findmnt` ничего не показал, проверьте подключение и путь. ChronoVault проверяет наличие точки монтирования. Убедитесь сами, что по этому пути подключён именно нужный носитель.
+If the expected device appears, use its mount point with `-mount`.
 
 ```bash
-npm start -- -src "$HOME/Photos" -dest "/mnt/backup/PhotoArchive" -mount /mnt/backup
+chronovault -src "$HOME/Photos" -src "$HOME/Videos" \
+  -dest /mnt/backup/Archive -mount /mnt/backup -dedup
 ```
 
-Для двух дисков можно потребовать обе точки монтирования.
+ChronoVault also checks mount points under `/mnt`, `/media`, and `/run/media`
+automatically. It checks free space before each new copy. The initial free
+space figure does not guarantee that the whole collection will fit.
 
-```bash
-npm start -- -src /mnt/camera/DCIM -mount /mnt/camera \
-  -dest /mnt/backup/PhotoArchive -mount /mnt/backup -dedup
-```
-
-Для путей внутри `/mnt`, `/media` и `/run/media` ChronoVault автоматически
-ищет точку монтирования на пути от соответствующего каталога до источника
-или архива включительно. Обычная папка на корневой файловой системе
-в этих каталогах не пройдёт проверку. Если смонтирован родительский каталог,
-используйте `-mount`, чтобы проверить именно вложенную точку. Для других
-путей без `-mount` программа разрешает работу на локальном диске.
-
-Указывайте реальный путь к точке монтирования, без символических ссылок.
-Таблица `/proc/self/mountinfo` проверяется перед подтверждением и повторно
-перед созданием архива. При работе программа сверяет устройство и номер
-inode корневых каталогов архива и текущего источника. Изменение одного из них
-останавливает импорт. Эта проверка не отслеживает вложенные монтирования
-внутри дерева и не исключает отключение между проверкой и записью.
-
-### Свободное место и остановка импорта
-
-В запросе подтверждения показано свободное место, доступное пользователю.
-Перед записью каждой новой копии, включая дубликаты, ChronoVault сравнивает
-размер файла с текущим свободным местом. Уже имеющиеся копии повторно
-не требуют места под содержимое. Общий объём заранее не вычисляется.
-Оставьте запас под журналы, служебные файлы и резервные копии. Другие
-процессы могут занять место во время записи.
-
-Если места не хватает, превышена квота, диск отключён или система сообщила
-об ошибке ввода-вывода, импорт останавливается с кодом 1. Последняя ошибка
-может остаться только в терминале. Проверьте подключение и свободное место,
-затем повторите ту же команду. Сохраните `.archiver/` и журналы для
-[восстановления](#прерывание-и-восстановление).
-
-Источник и архив могут находиться на разных дисках. Папка назначения создаётся автоматически после подтверждения. Она не должна совпадать с источником, находиться внутри него или содержать его. Например, `-src /photos -dest /photos/archive` будет отклонено. Выбирайте отдельные каталоги без пересечений через bind-монтирования.
-
-## Как выбирается дата
-
-ExifTool читает встроенные метаданные. Архиватор проверяет теги в указанном ниже порядке и берёт первую корректную дату со временем.
-
-1. `EXIF:DateTimeOriginal`, затем `XMP:DateTimeOriginal`.
-2. `QuickTime:CreationDate`, затем `QuickTime:DateTimeOriginal`.
-3. `PNG:CreationTime`, включая даты скриншотов GNOME вида `Sat 05 Oct 2024 05:22:40 PM EEST`.
-4. `EXIF:CreateDate`, затем `XMP:CreateDate`.
-5. `QuickTime:CreateDate`, `QuickTime:MediaCreateDate`, `QuickTime:TrackCreateDate`.
-6. `PDF:CreateDate` и `XML:CreateDate` для документов.
-
-Если ExifTool не нашёл дату в PDF или Office Open XML, архиватор дополнительно
-вызывает `pdfinfo` для PDF или `unzip` и `xmllint` для чтения `docProps/core.xml`
-из DOCX, XLSX, PPTX и родственных форматов. Эти программы необязательны.
-При недоступности резервного чтения сохраняется предупреждение, и проверяется
-имя файла. Дата создания документа иногда наследуется от шаблона.
-
-Используется календарный день из тега без перевода в часовой пояс компьютера. Дробная часть секунды и явное смещение сохраняются в журнале, если доступны. Программа не угадывает неизвестный часовой пояс. Поле `CreateDate` иногда отражает дату экспорта, а время QuickTime может быть записано в UTC.
-
-Если встроенной даты нет или ExifTool вернул ошибку, архиватор проверяет имя файла. При ошибке чтения предупреждение остаётся в журнале. Поддерживаются следующие шаблоны имён.
-
-- `Screenshot from 2024-10-05 17-22-40.png`
-- `Screenshot_20240315_123456.png`
-- `IMG_20240512_143522.jpg` и `VID_20231231_235959.mp4`
-- `IMG-20240101-WA0001.jpg`
-- `2024-03-15_12-30-45.jpg`
-- `IMG_20200608_193039_512.jpg` и `20200324_213908.jpg`
-- `Screenshot_20200330-200209_Chrome.jpg` и `Screenshot 2023-11-09 061541.png`
-- `photo_2023-02-24_21-31-33.jpg`
-- `2016-04-16_562949953423130.jpg` (дата и inode старого архива)
-- `1461916431.jpg` (10 цифр, Unix-время в секундах для JPG, JPEG, PNG, WebP, HEIC, MP4 и MOV)
-
-Дата из имени — предположение. В `capture.source` она отмечается как `FileName`,
-`ArchiveFileName` для старого архива или `UnixFileName` для Unix-времени.
-Unix-время переводится в UTC. Для остальных имён часовой пояс неизвестен.
-Если время отсутствует, поле `time` равно `null`. Числовой суффикс после
-времени не считается долями секунды. Даты файловой системы и GPS не используются.
-Если подходящей даты нет, файл копируется в `unknown/`.
-
-Новые правила действуют при копировании. Уже сохранённые файлы из `unknown/`
-не перемещаются автоматически. Чтобы проверить новую сортировку, укажите
-исходную папку и новый пустой каталог назначения.
-
-## Повторный запуск и совпадения имён
-
-Повторите ту же команду, чтобы добавить новые файлы после пополнения коллекции или прерывания. Архиватор снова обходит источники и проверяет существующие файлы. Журнал не используется как кеш.
-
-| Ситуация в выбранной папке года и месяца или `unknown/` | Действие |
-| --- | --- |
-| Имя свободно | Создаётся копия с исходным именем |
-| Имя занято, размер и SHA-256 совпадают | Существующая копия сохраняется, счётчик `skipped` увеличивается |
-| Имя занято другим содержимым | Проверяются `IMG_001_1.jpg`, `IMG_001_2.jpg` и следующие варианты |
-
-Без `-dedup` поиск совпадений ограничен именем и его вариантами в одной целевой папке. Одинаковые фотографии с разными именами могут попасть в архив дважды. Удаление исходного файла не удаляет его архивную копию.
-
-## Дубликаты при копировании
-
-Добавьте флаг `-dedup` без значения, чтобы искать точные совпадения во всём основном архиве, включая файлы из предыдущих запусков. Флаг работает с `-src`, `-sources` и их сочетанием.
-
-```bash
-npm start -- -src "$HOME/Photos" -src "/mnt/camera/DCIM" -dest "$HOME/PhotoArchive" -dedup
-```
-
-Первый экземпляр попадает в основной архив. Если из другой папки приходит файл с тем же размером и SHA-256, программа создаёт **отдельную физическую копию** в `duplicates/`. Имя и расширение могут отличаться. Программа не удаляет файлы и не перемещает уже существующие экземпляры из основного архива. Учитывайте место для всех копий.
+## Archive layout
 
 ```text
 PhotoArchive/
-├── 2024/02/IMG_001.jpg
+├── 2024/
+│   └── 05/
+│       └── IMG_20240512_143522.jpg
+├── unknown/
+│   └── notes.txt
 ├── duplicates/
-│   ├── 2024/02/vacation.jpg
-│   └── unknown/scan.png
-├── unknown/first-scan.png
+│   └── 2024/05/vacation.jpg
+├── manifest.jsonl
 ├── duplicates.jsonl
-└── manifest.jsonl
+└── .archiver/
 ```
 
-При запуске программа индексирует размеры файлов, исключая `duplicates/`, служебные журналы и временные файлы архиватора. Хеши из `manifest.jsonl` помогают выбрать кандидатов для проверки. Если размер совпал, перед копированием программа читает исходник для вычисления SHA-256 и проверяет архивный файл. Это может увеличить время работы. Одинаковые изображения с разными встроенными метаданными имеют разное содержимое.
+The duplicate directory and report are specific to duplicate handling.
+Keep the hidden `.archiver/` directory. It holds the archive identity,
+lock, and recovery state.
 
-При повторном запуске сохраняйте оба журнала и используйте те же пути к исходникам. Уже проверенная копия того же источника учитывается в `skipped`. Разные исходные пути с одинаковыми именами получают отдельные имена в `duplicates/`. Если удалить копию из `duplicates/` и снова передать её источник, программа может создать её заново.
+### How dates are chosen
 
-### Как найти обе копии
+1. ChronoVault checks embedded dates in EXIF, XMP, QuickTime, PNG, PDF,
+   and document metadata. It keeps the recorded calendar day without
+   converting it to the computer's time zone. Optional `pdfinfo` and
+   `unzip` tools provide fallback readers for PDF and Office documents.
+2. If no valid date is available, it tries recognized filenames such as
+   `IMG_20240512_143522.jpg`, `Screenshot from 2024-10-05 17-22-40.png`,
+   `IMG-20240101-WA0001.jpg`, and legacy `2016-04-16_562949953423130.jpg`.
+   Ten-digit Unix timestamps in supported media filenames use UTC.
+3. Files without a recognized date go to `unknown/`. Filesystem timestamps
+   and GPS data do not determine the destination.
 
-В корне архива появится `duplicates.jsonl`. Первая строка содержит заголовок формата `archiver-duplicates-v1`. Каждая следующая запись связывает четыре пути.
+A date may reflect an export or document template. Check `capture.source`
+in the manifest if a file lands in an unexpected month. A new import does
+not reorganize existing files in `unknown/`.
 
-| Поле | Значение |
+## Duplicates
+
+By default, ChronoVault checks the original name and numbered variants
+in the selected folder. It skips a matching size and SHA-256 digest.
+If the name is taken by different content, it tries `photo_1.jpg`,
+`photo_2.jpg`, and so on. Different names can hold identical content.
+
+```bash
+chronovault -src "$HOME/Photos" -src "$HOME/Camera" -dest "$HOME/PhotoArchive" -dedup
+```
+
+With `-dedup`, ChronoVault indexes the main archive by size and verifies
+potential matches by SHA-256, even across different names and folders.
+**Each duplicate from a separate source gets an independent physical copy
+in `duplicates/`. Budget space for all copies.** Existing main copies stay
+in place. Files with different embedded metadata can have different hashes.
+
+Repeat the command with the same paths and both journals intact to skip
+verified copies. Removing a source file leaves its archived copy intact.
+
+## Verification and recovery
+
+### Verification
+
+ChronoVault writes a temporary copy while hashing the source, syncs it,
+then reads it back to verify the size and SHA-256 digest. It checks for
+source changes and creates the final name using a hard link to the verified
+temporary copy. It removes the temporary name. The original remains independent.
+Keep the temporary directory and final files on the same filesystem.
+
+Embedded metadata travels with the file bytes. Sidecar files are handled
+separately. ChronoVault attempts to preserve access and modification times.
+Ownership, permissions, extended attributes, and creation time are not
+replicated. Reading a source can update its access time.
+
+Use trusted directories and avoid changing files during a run. Keep a second
+backup on a separate device. Verification at copy time cannot protect against
+future drive failure.
+
+### Recovery
+
+- Press **Ctrl+C** once and wait for the current operation and journal
+  writes to finish before ejecting a drive. Only one writer can hold the
+  archive lock at a time.
+- After an interruption, reconnect the correct drives and rerun the same
+  command. ChronoVault checks pending copies and fills in missing journal
+  records. A conflicting target stops recovery without overwriting it.
+- Inspect `.archiver/recovery/` for incomplete fragments and journal backups.
+  Repairable journal damage triggers a backup before rewriting. Empty or
+  unrecognized journals require manual inspection. Keep the original files
+  and avoid editing `pending.json` or deleting the lock.
+- To move an archive, stop all writers and copy the entire directory,
+  including hidden files and both journals when present. Use the new
+  destination path on the next run.
+
+## Results and journals
+
+`copied` counts verified new main copies, `skipped` counts existing matches,
+and `failed` counts errors. Metadata `warnings` can overlap these counts.
+With `-dedup`, the summary also reports `duplicates`, `uniqueBytes`, and
+`duplicateBytes` for this run.
+
+| Exit code | Meaning |
 | --- | --- |
-| `originalSource` | Исходный путь основного экземпляра или `null`, если он неизвестен |
-| `originalTarget` | Путь к основному экземпляру в архиве |
-| `duplicateSource` | Путь к исходному дубликату |
-| `duplicateTarget` | Путь к независимой копии в `duplicates/` |
+| 0 | Completed without failures or cancelled at confirmation. Warnings alone are allowed. |
+| 1 | Partial or complete failure. |
+| 130 / 143 | Interrupted by SIGINT / SIGTERM during processing. |
 
-Запись включает `sha256`, размер `bytes` и время обнаружения `detectedAt` в UTC. Для вывода пар архивных путей с помощью `jq` выполните команду
+The append-only history in `manifest.jsonl` includes source paths and dates.
+Review it for private information before sharing. To inspect recent records
+and filter errors with optional `jq`, run these commands.
+
+```bash
+tail -n 10 "$HOME/PhotoArchive/manifest.jsonl"
+jq 'select(.status == "failed" or .warning) | {source, error, warning}' "$HOME/PhotoArchive/manifest.jsonl"
+```
+
+The duplicate report links `originalSource` (when known), `originalTarget`,
+`duplicateSource`, and `duplicateTarget`. Historical paths can become stale
+after manual moves. Check both files before deleting anything.
 
 ```bash
 jq -r 'select(.duplicateTarget) | [.originalTarget, .duplicateTarget] | @tsv' "$HOME/PhotoArchive/duplicates.jsonl"
 ```
 
-Отчёт хранит историю. Если файлы перемещены вручную, старые записи могут ссылаться на прежние пути. Перед удалением чего-либо проверьте обе копии. При ошибке чтения отчёта остановите работу с этим архивом и проверьте целостность журнала.
+## Troubleshooting
 
-## Итоги запуска
-
-Пример вывода после завершения.
-
-```text
-{ copied: 42, skipped: 8, failed: 1, warnings: 2 }
-```
-
-| Счётчик | Значение |
+| Symptom | What to check |
 | --- | --- |
-| `copied` | Созданные и проверенные копии |
-| `skipped` | Уже существующие совпадающие копии |
-| `failed` | Ошибки файлов, каталогов или источников |
-| `warnings` | Записи с предупреждениями при чтении метаданных. Могут одновременно входить в другие счётчики |
+| A source is missing | Verify permissions and mounts. Available sources can still run. An unreadable list file stops the run. |
+| Archive is locked | Wait for the other process to finish. Check that `flock` is installed. |
+| Drive disconnected or changed | Stop, check the mount and device identity, then rerun. |
+| `ENOSPC` | Free space for the remaining files and duplicate copies before retrying. |
+| Hard link creation failed | Use a destination with hard-link support and check for nested mounts. |
 
-С флагом `-dedup` счётчик `copied` учитывает только новые основные копии, `duplicates` — новые физические копии дубликатов. Поля `uniqueBytes` и `duplicateBytes` показывают их суммарные размеры в байтах за текущий запуск.
+## Development
 
-Код завершения `0` означает завершение без ошибок или отмену на этапе подтверждения. Одни предупреждения не меняют код. Код `1` означает частичный либо полный сбой. В Bash код последней команды можно посмотреть через `echo $?` сразу после запуска.
-
-## Одновременные запуски
-
-После подтверждения ChronoVault получает эксклюзивную блокировку на
-`.archiver/archive.lock` до закрытия журналов. Если тот же архив уже занят,
-второй запуск завершится с кодом 1. Дождитесь завершения первого процесса
-и повторите команду. Разные архивы можно обрабатывать одновременно.
-
-Файл блокировки остаётся на диске. **Не удаляйте и не переименовывайте его**
-во время работы. Linux снимает блокировку при закрытии дескриптора, в том
-числе после аварийного завершения.
-Без `flock` программа остановится до копирования. Защита рассчитана на
-локальные файловые системы Linux и версии ChronoVault, использующие эту
-блокировку. Другие программы и старые версии могут её игнорировать.
-
-## Прерывание и восстановление
-
-Нажмите Ctrl+C один раз и дождитесь выхода. Программа завершит текущую
-операцию и закроет журналы. На большом файле это может занять время.
-При штатной остановке по SIGINT код выхода равен 130, по SIGTERM — 143.
-
-После сбоя повторите команду с теми же источниками и флагами. Перед обходом
-программа проверит основной журнал и при работе с дубликатами их отчёт.
-Если строки повреждены или отсутствует последний перевод строки, программа
-сначала сохранит исходные байты в `.archiver/recovery/*.bak`. В рабочем
-журнале останутся читаемые JSON-объекты. Если заголовок чужой или журнал
-пуст, запуск остановится. Сохраните файлы для ручной проверки.
-
-В `.archiver/temporary/pending.json` хранится описание проверенной копии
-до синхронизации журналов. После сбоя программа сверит размер и SHA-256,
-при необходимости создаст окончательное имя и добавит недостающие записи.
-При конфликте с другим файлом восстановление остановится без перезаписи.
-Не редактируйте служебные файлы во время восстановления.
-
-Неподтверждённые фрагменты из служебного каталога переносятся в
-`.archiver/recovery/`. Они и резервные копии занимают место до ручной
-очистки. Сначала проверьте архив и журналы. Старые файлы `.part` вне
-служебного каталога программа не трогает.
-
-## Перенос архива
-
-Дождитесь завершения работы и перенесите папку целиком, включая скрытую
-`.archiver/` и оба журнала, если они есть. При следующем запуске укажите
-новый путь в `-dest`. Пути к исходникам оставьте прежними.
-
-В `.archiver/archive.json` хранится UUID архива. Если скрытая папка не была
-скопирована, программа может восстановить идентификатор по согласованным
-записям журналов. Первая версия архиватора не записывала UUID.
-
-Новые записи содержат `archiveId`. Пути `target`, `originalTarget` и
-`duplicateTarget` отсчитываются от корня архива. В старых строках остаются
-абсолютные пути. При чтении программа распознаёт прежнюю структуру
-`YYYY/MM/`, `unknown/` и соответствующие подпапки `duplicates/`.
-Ручное переименование отдельных файлов и внутренних каталогов не поддерживается.
-Не смешивайте журналы разных архивов.
-
-## Журнал операций
-
-В корне архива создаётся `manifest.jsonl`. Первая строка содержит `{"format":"archiver-v1"}`. Каждая следующая строка — отдельный JSON-объект. При повторных запусках записи добавляются в конец.
-
-- `source` и `target` — абсолютный путь оригинала и путь копии относительно архива в новых записях.
-- `status` — `copied`, `skipped`, `failed` или `duplicate` для новой копии в `duplicates/`.
-- `sha256` — контрольная сумма содержимого. Для новой копии поле `bytes` содержит размер в байтах.
-- `capture` — источник даты, дата, время, дробная часть секунды и смещение либо `null`.
-- `birthtimeNs`, `mtimeNs`, `atimeNs`, `ctimeNs` — метки исходного файла до чтения метаданных в наносекундах, записанные строками.
-- `warning` и `error` — предупреждение или ошибка, если они возникли. При сбое часть полей может отсутствовать.
-
-Последние десять строк можно посмотреть обычной командой.
+Run from the checkout with the Linux prerequisites listed above.
 
 ```bash
-tail -n 10 "$HOME/PhotoArchive/manifest.jsonl"
-```
-
-Если установлен `jq`, следующая команда покажет ошибки и предупреждения за все запуски.
-
-```bash
-jq 'select(.status == "failed" or .warning) | {source, error, warning}' "$HOME/PhotoArchive/manifest.jsonl"
-```
-
-Журнал содержит личные пути и даты. Учитывайте это, если передаёте архив другим людям.
-
-## Сохранность данных
-
-1. Программа читает оригинал блоками по 1 МиБ, вычисляет SHA-256 и пишет независимую временную копию в `.archiver/temporary/<UUID>.part`. Этот каталог и итоговый файл должны находиться на одной файловой системе с поддержкой жёстких ссылок.
-2. После синхронизации записи повторно читает копию и сверяет размер и SHA-256. Это дополнительное чтение влияет на скорость.
-3. Восстанавливает время доступа и изменения с доступной точностью, проверяет, не изменился ли исходный файл.
-4. Создаёт окончательное имя через жёсткую ссылку на **временную копию** и удаляет временное имя. Оригинал и готовая копия независимы. Занятое имя не перезаписывается.
-
-Встроенные EXIF, XMP, IPTC, GPS и другие данные сохраняются вместе с байтами файла. Отдельные файлы метаданных обрабатываются самостоятельно и могут попасть в другую папку. Права, владелец, расширенные атрибуты и время создания оригинала на копию не переносятся. Чтение может изменить время последнего доступа к оригиналу.
-
-Во время обработки не меняйте файлы и структуру каталогов. Используйте доверенные папки. До отключения диска дождитесь завершения и безопасно извлеките его через ОС. Проверка хеша не гарантирует сохранность при потере питания или будущей поломке носителя. Архив на том же диске не защитит от отказа этого диска.
-
-## Если что-то пошло не так
-
-| Симптом | Что делать |
-| --- | --- |
-| Источник недоступен | Проверьте путь, подключение и права. Доступные источники обрабатываются, пропущенные учитываются в `failed`. Если все недоступны, запуск остановится до создания архива |
-| Не читается файл `-sources` | Проверьте путь к списку и права. Ошибка самого списка останавливает весь запуск |
-| `Каталоги не должны пересекаться` | Вынесите архив за пределы всех источников и проверьте обратное вложение |
-| `Чужой файл manifest.jsonl` | Выберите другую папку архива или проверьте содержимое существующего журнала. Не удаляйте его вслепую |
-| `ENOSPC` или `EDQUOT` | Освободите место на целевом диске и повторите команду |
-| `EIO`, `ENODEV`, `EROFS` или замена каталога | Проверьте состояние диска, точку монтирования и возможность записи перед повторным запуском |
-| `EPERM`, `EOPNOTSUPP` или `EACCES` | Проверьте права и поддержку жёстких ссылок на целевом диске |
-| Остались скрытые файлы `.part` | После аварийной остановки повторите запуск. Проверьте сообщения о восстановлении и каталог `.archiver/recovery/`. Осмотрите остатки вручную, когда все запуски завершены |
-| В `unknown/` больше файлов, чем ожидалось | Посмотрите `warning` в журнале, проверьте наличие Perl и встроенной даты в оригиналах |
-
-После локальной ошибки отдельного файла обход продолжается. Критическая ошибка накопителя останавливает весь запуск. Ошибка записи в журнал может прервать запуск. В таком случае уже созданные копии остаются на диске.
-
-## Проверка проекта
-
-```bash
+npm ci
 npm test
 ```
 
-Тесты используют временные каталоги. Они проверяют копирование и сверку содержимого, чтение EXIF, обработку нескольких источников, совпадения имён, повторный запуск, ошибки и прерывание записи. Проверки проводились на Linux. Реальные внешние накопители, потеря питания и все варианты форматов камер этим набором не охвачены.
+The tests cover CLI behavior, archive layout, metadata, copy verification,
+duplicate detection, locking, recovery, storage checks, and progress output.
+
+## License
+
+ISC © Andrew Chumakov
