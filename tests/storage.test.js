@@ -16,10 +16,10 @@ test('mount inspection respects both mount and superblock options', () => {
         '3 1 0:45 / /net rw - nfs4 host:/photos ro,vers=4'
     ].join('\n')
     assert.deepEqual(inspectMount('/home', info), {
-        mountPoint: '/', deviceId: '8:1', filesystem: 'ext4', readOnly: false
+        mountPoint: '/', deviceId: '8:1', filesystem: 'ext4', mountSource: '/dev/a', readOnly: false
     })
     assert.deepEqual(inspectMount('/my photos/DCIM', info), {
-        mountPoint: '/my photos', deviceId: '0:33', filesystem: 'btrfs', readOnly: true
+        mountPoint: '/my photos', deviceId: '0:33', filesystem: 'btrfs', mountSource: '/dev/b', readOnly: true
     })
     assert.equal(inspectMount('/net', info).readOnly, true)
     assert.equal(inspectMount('/', ''), undefined)

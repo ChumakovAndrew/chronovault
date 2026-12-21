@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolveBlockDevice } from '../utils/blockDevice.js'
+import { resolveBlockDevice, resolveBtrfsDevices } from '../utils/blockDevice.js'
 
 async function setup(t) {
     const sys = await mkdtemp(join(tmpdir(), 'chronovault-sys-'))
@@ -12,6 +12,7 @@ async function setup(t) {
     async function add(id, path, type) {
         const node = join(sys, 'devices', path)
         await mkdir(node, { recursive: true })
+        await writeFile(join(node, 'dev'), id + '\n')
         await writeFile(join(node, 'uevent'), 'DEVTYPE=' + type + '\n')
         await symlink(node, join(sys, 'dev/block', id))
     }
@@ -27,6 +28,34 @@ test('resolves whole disks and sibling partitions by sysfs ancestry', async t =>
     for (const [id, name] of [['259:0', 'nvme0n1'], ['259:1', 'nvme0n1p1'], ['259:2', 'nvme0n1p2']]) {
         assert.deepEqual(await resolveBlockDevice(id, sys), { name, disk: 'nvme0n1' })
     }
+})
+
+test('Btrfs resolves all members and rejects missing or ambiguous mappings', async t => {
+    const { sys, add } = await setup(t)
+    await add('8:0', 'pci/block/sda', 'disk')
+    await add('8:1', 'pci/block/sda/sda1', 'partition')
+    await add('8:16', 'pci/block/sdb', 'disk')
+    async function member(volume, id, name, number) {
+        const root = join(sys, 'fs/btrfs', volume)
+        await mkdir(join(root, 'devices'), { recursive: true })
+        await symlink(join(sys, 'dev/block', number), join(root, 'devices', name))
+        const info = join(root, 'devinfo', id)
+        await mkdir(info, { recursive: true })
+        await writeFile(join(info, 'missing'), '0\n')
+        return info
+    }
+    const volume = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+    await member(volume, '1', 'sda1', '8:1')
+    const first = { name: 'sda1', disk: 'sda' }
+    assert.deepEqual(await resolveBtrfsDevices('/dev/sda1', sys), [first])
+    assert.equal(await resolveBtrfsDevices('/dev/sdb', sys), null)
+    const second = await member(volume, '2', 'sdb', '8:16')
+    assert.deepEqual(await resolveBtrfsDevices('/dev/sdb', sys), [first, { name: 'sdb', disk: 'sdb' }])
+    await writeFile(join(second, 'missing'), '1\n')
+    assert.equal(await resolveBtrfsDevices('/dev/sda1', sys), null)
+    await writeFile(join(second, 'missing'), '0\n')
+    await member('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', '1', 'sda1', '8:1')
+    assert.equal(await resolveBtrfsDevices('/dev/sda1', sys), null)
 })
 
 test('does not guess a disk for synthetic IDs, virtual devices or missing parents', async t => {

@@ -1,6 +1,6 @@
 import { lstat, readFile, statfs } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import { resolveBlockDevice } from './blockDevice.js'
+import { resolveBlockDevice, resolveBtrfsDevices } from './blockDevice.js'
 
 const fatalCodes = new Set(['ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'ENODEV', 'ENXIO', 'ESTALE', 'ENOTCONN'])
 
@@ -55,7 +55,10 @@ export function inspectMount(path, mountinfo) {
     if (modes.some(mode => mode !== 'ro' && mode !== 'rw')) {
         throw new Error('Invalid mount mode for ' + mountPoint)
     }
-    return { mountPoint, deviceId, filesystem: fields[separator + 1], readOnly: modes.includes('ro') }
+    return {
+        mountPoint, deviceId, filesystem: fields[separator + 1],
+        mountSource: fields[separator + 2], readOnly: modes.includes('ro')
+    }
 }
 
 export function checkMounts(paths, required, mountinfo) {
@@ -128,8 +131,10 @@ export async function inspectStorage(sources, dest, mounts) {
     async function describe(path, measuredAt = path) {
         const mount = inspectMount(measuredAt, info)
         if (!mount) throw new Error('No mount point found for ' + measuredAt)
-        const blockDevice = await resolveBlockDevice(mount.deviceId)
-        return { path, measuredAt, ...mount, blockDevice, ...await inspectSpace(measuredAt) }
+        const blockDevices = mount.filesystem === 'btrfs'
+            ? await resolveBtrfsDevices(mount.mountSource)
+            : [await resolveBlockDevice(mount.deviceId)].filter(Boolean)
+        return { path, measuredAt, ...mount, blockDevices: blockDevices ?? [], ...await inspectSpace(measuredAt) }
     }
     const reports = []
     for (const source of sources) reports.push(await describe(source))

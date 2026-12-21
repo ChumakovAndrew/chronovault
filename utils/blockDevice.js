@@ -1,5 +1,9 @@
-import { readFile, realpath } from 'node:fs/promises'
+import { readFile, readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+
+function unavailable(error) {
+    return ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENODEV'].includes(error.code)
+}
 
 // Resolve a directly mapped disk or partition. Filesystem IDs can also be synthetic.
 export async function resolveBlockDevice(deviceId, sys = '/sys') {
@@ -14,7 +18,44 @@ export async function resolveBlockDevice(deviceId, sys = '/sys') {
         if (partition && !/^DEVTYPE=disk$/m.test(await readFile(join(disk, 'uevent'), 'utf8'))) return null
         return { name: basename(node), disk: basename(disk) }
     } catch (error) {
-        if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENODEV'].includes(error.code)) return null
+        if (unavailable(error)) return null
+        throw error
+    }
+}
+
+// Btrfs mount IDs can be synthetic. Match the mount source to one filesystem
+// and require a complete set of members before reporting its backing disks.
+export async function resolveBtrfsDevices(source, sys = '/sys') {
+    if (!/^\/dev\/[^/]+$/.test(source)) return null
+    const root = join(sys, 'fs/btrfs')
+    try {
+        let match
+        for (const id of await readdir(root)) {
+            if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) continue
+            const folder = join(root, id)
+            const names = await readdir(join(folder, 'devices'))
+            if (!names.includes(basename(source))) continue
+            if (match) return null
+            match = { folder, names }
+        }
+        if (!match) return null
+        const { folder, names } = match
+        const ids = await readdir(join(folder, 'devinfo'))
+        if (ids.length !== names.length) return null
+        for (const id of ids) {
+            const missing = await readFile(join(folder, 'devinfo', id, 'missing'), 'utf8')
+            if (missing.trim() !== '0') return null
+        }
+        const devices = []
+        for (const name of names.sort()) {
+            const number = await readFile(join(folder, 'devices', name, 'dev'), 'utf8')
+            const device = await resolveBlockDevice(number.trim(), sys)
+            if (device?.name !== name) return null
+            devices.push(device)
+        }
+        return devices
+    } catch (error) {
+        if (unavailable(error)) return null
         throw error
     }
 }
