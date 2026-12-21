@@ -7,7 +7,7 @@ import { crc32 } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { exiftool } from 'exiftool-vendored'
 import { readMetadata, closeMetadataReader } from '../utils/readMetadata.js'
-import { collectCaptureDates, resolveCaptureDate } from '../helpers/resolveCaptureDate.js'
+import { collectCaptureDates, preferredCaptureDates, resolveCaptureDate } from '../helpers/resolveCaptureDate.js'
 
 after(closeMetadataReader)
 
@@ -37,6 +37,39 @@ test('collects filename-only dates and ignores invalid dates and filesystem time
     assert.deepEqual(collectCaptureDates(tags, 'IMG_20230229_123456.jpg'), [])
     const path = 'IMG_20240229_123456.jpg'
     assert.deepEqual(collectCaptureDates(tags, path), [resolveCaptureDate(tags, path)])
+})
+
+test('preferred dates follow the existing metadata order regardless of input order', () => {
+    const dates = collectCaptureDates({
+        'EXIF:DateTimeOriginal': '2020:01:01 10:00:00',
+        'XMP:DateTimeOriginal': '2021:01:01 10:00:00',
+        'QuickTime:CreationDate': '2022:01:01 10:00:00',
+        'PDF:CreateDate': '2023:01:01 10:00:00'
+    }, 'IMG_20240101_100000.jpg')
+    assert.equal(dates.length, 5)
+    for (let i = 0; i < dates.length; i++) {
+        const remaining = Object.freeze(dates.slice(i).reverse())
+        assert.deepEqual(preferredCaptureDates(remaining), [dates[i]])
+    }
+})
+
+test('filename precision breaks ties but repeated names cannot outvote stronger evidence', () => {
+    const [full] = collectCaptureDates({}, 'IMG_20240101_000000.jpg')
+    const [archive] = collectCaptureDates({}, '2022-09-04_281474976710741.jpg')
+    const [chat] = collectCaptureDates({}, 'IMG-20231001-WA1234.jpg')
+    const [unix] = collectCaptureDates({}, '1662298522.jpg')
+    assert.deepEqual(preferredCaptureDates([archive, archive, full, chat, unix]), [full])
+    assert.deepEqual(preferredCaptureDates([unix, chat, archive]), [chat, archive])
+    assert.deepEqual(preferredCaptureDates([archive, chat, archive]), [archive, chat, archive])
+    assert.deepEqual(preferredCaptureDates([unix]), [unix])
+})
+
+test('unknown sources and filesystem timestamps cannot establish a preferred date', () => {
+    assert.deepEqual(preferredCaptureDates([]), [])
+    assert.deepEqual(preferredCaptureDates([
+        { source: 'File:FileModifyDate', date: '2023-01-01' },
+        { source: 'Other', date: '2024-01-01' }
+    ]), [])
 })
 
 test('invalid dates and file timestamps do not establish a capture date', () => {

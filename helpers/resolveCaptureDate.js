@@ -8,6 +8,33 @@ const candidates = [
     'PDF:CreateDate', 'XML:CreateDate'
 ]
 
+// Lower ranks win. Reuse the existing metadata order for group analysis.
+const metadataRank = new Map(candidates.map((source, index) => [source, index]))
+
+function dateRank({ source, time }) {
+    if (metadataRank.has(source)) return metadataRank.get(source)
+    if (source === 'FileName' && time) return candidates.length
+    if (source === 'FileName' || source === 'ArchiveFileName') return candidates.length + 1
+    if (source === 'UnixFileName') return candidates.length + 2
+    return null
+}
+
+// Keep all ties, including conflicting days, for the group resolver.
+export function preferredCaptureDates(dates) {
+    const preferred = []
+    let best = Infinity
+    for (const date of dates) {
+        const rank = dateRank(date)
+        if (rank === null || rank > best) continue
+        if (rank < best) {
+            preferred.length = 0
+            best = rank
+        }
+        preferred.push(date)
+    }
+    return preferred
+}
+
 function validOffset(value) {
     return /^[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)$/.test(value)
 }
