@@ -164,6 +164,32 @@ export function recommendMove(source, destination) {
     return 'local'
 }
 
+// Per-source limits share the global budget. Verification reads the destination.
+export function buildStoragePlan(sources, destination, resources) {
+    const concurrency = recommendConcurrency(sources, destination, resources)
+    const disks = new Map(concurrency.disks.map(limit => [limit.disk, limit]))
+    function limitsFor(root) {
+        if (!root.blockDevices.length) return [disks.get(null)]
+        return root.blockDevices.map(device => disks.get(device.disk))
+    }
+    const targets = limitsFor(destination)
+    const verification = Math.min(...targets.map(limit => limit.verification))
+    const support = hardLinkSupport(destination.filesystem)
+    const blocked = destination.readOnly || support === 'unsupported'
+    const planned = sources.map(source => {
+        const readers = limitsFor(source)
+        const copyLimit = Math.min(...readers.map(limit => limit.copying))
+        const limits = {
+            metadata: Math.min(...readers.map(limit => limit.metadata)),
+            hashing: Math.min(...readers.map(limit => limit.hashing)),
+            copying: blocked ? 0 : support === 'unknown' ? null : copyLimit,
+            verification
+        }
+        return { ...source, move: recommendMove(source, destination), limits }
+    })
+    return { sources: planned, destination, topology: storageTopology(sources, destination), concurrency }
+}
+
 export async function inspectStorage(sources, dest, mounts) {
     const info = await readFile('/proc/self/mountinfo', 'utf8')
     checkMounts([...sources, dest], mounts, info)
@@ -183,11 +209,7 @@ export async function inspectStorage(sources, dest, mounts) {
     const reports = []
     for (const source of sources) reports.push(await describe(source))
     const destination = await describe(dest, parent)
-    return {
-        sources: reports, destination,
-        topology: storageTopology(reports, destination),
-        concurrency: recommendConcurrency(reports, destination)
-    }
+    return buildStoragePlan(reports, destination)
 }
 
 export async function monitorStorage(sources, dest, mounts) {

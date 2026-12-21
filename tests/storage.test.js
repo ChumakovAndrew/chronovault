@@ -9,8 +9,39 @@ import { archive } from '../utils/archive.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
 import {
     checkMounts, availableBytes, findMountPoint, inspectMount, inspectSpace, storageTopology, recommendMove,
-    hardLinkSupport
+    hardLinkSupport, buildStoragePlan
 } from '../utils/storage.js'
+
+test('storage plan combines source reads, destination verification and shared copy limits', () => {
+    const host = { cpus: 8, memoryBytes: 8 * 1024 ** 3 }
+    const fast = { disk: 'nvme0n1', type: 'NVMe', transport: 'PCIe' }
+    const slow = { disk: 'sdb', type: 'HDD', transport: 'SATA' }
+    const source = { path: '/a', mountPoint: '/a', filesystem: 'ext4', blockDevices: [fast] }
+    const second = { ...source, path: '/b', mountPoint: '/b', blockDevices: [slow], readOnly: true }
+    const dest = { path: '/out', mountPoint: '/out', filesystem: 'ext4',
+        blockDevices: [{ disk: 'sda', type: 'SSD', transport: 'SATA' }] }
+    const plan = buildStoragePlan([source, second], dest, host)
+    assert.equal(plan.sources[0].move, 'verified-copy')
+    assert.equal(plan.sources[1].move, 'blocked-source')
+    assert.equal(plan.concurrency.maxCopies, 2)
+    assert.deepEqual(plan.sources.map(item => item.limits), [
+        { metadata: 4, hashing: 4, copying: 2, verification: 2 },
+        { metadata: 1, hashing: 1, copying: 1, verification: 2 }
+    ])
+    const mixed = buildStoragePlan([{ ...source, blockDevices: [fast, slow] }], dest, host)
+    assert.equal(mixed.sources[0].limits.copying, 1)
+    assert.equal(mixed.sources[0].limits.hashing, 1)
+})
+
+test('storage plan distinguishes blocked writes from unconfirmed support', () => {
+    const source = { path: '/src', blockDevices: [] }
+    for (const [filesystem, readOnly, expected] of [
+        ['ext4', true, 0], ['exfat', false, 0], ['fuseblk', false, null], ['ext4', false, 1]
+    ]) {
+        const dest = { path: '/dest', filesystem, readOnly, blockDevices: [] }
+        assert.equal(buildStoragePlan([source], dest).sources[0].limits.copying, expected)
+    }
+})
 
 test('hard link estimates distinguish known limitations from unverified filesystems', () => {
     for (const fs of ['ext2', 'ext3', 'ext4', 'xfs', 'btrfs']) assert.equal(hardLinkSupport(fs), 'expected')
@@ -133,6 +164,8 @@ test('--inspect reports sources and the existing destination ancestor without cr
     assert.match(result.stdout, /Source 1: .*src\n/)
     assert.match(result.stdout, /Source 2: .*my photos\n/)
     assert.equal(result.stdout.match(/Move recommendation: (?!undefined).+/g)?.length, 2)
+    assert.match(result.stdout, /Storage plan \(recommendations only\):\n  Source 1: metadata/)
+    assert.match(result.stdout, /Source 2: metadata \d+ \| hashing \d+ \| copying (\d+|unknown) \| verification \d+/)
     assert.equal(result.stdout.match(/Hard links \(by filesystem type\): (expected|unsupported|unknown)\n/g)?.length, 3)
     assert.match(result.stdout, /Destination: .*dest\/nested\n/)
     assert.ok(result.stdout.includes('Measured at: ' + root + '\n'))

@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline/promises'
 import { bytes, createProgress } from './utils/progress.js'
 import { getArgs, help } from './helpers/args.helper.js'
 import { archive, resolveArchivePaths } from './utils/archive.js'
-import { inspectStorage, recommendMove } from './utils/storage.js'
+import { inspectStorage } from './utils/storage.js'
 import { closeMetadataReader } from './utils/readMetadata.js'
 
 function printStorage(label, report) {
@@ -40,15 +40,27 @@ const moveAdvice = {
     local: 'Local move candidate (same mount, check each file)'
 }
 
+function printStageLimits(label, { metadata, hashing, copying, verification }) {
+    console.log('  ' + label + ':', 'metadata', metadata, '| hashing', hashing,
+        '| copying', copying ?? 'unknown', '| verification', verification)
+}
+
 function printConcurrency({ cpus, memoryBytes, maxTasks, maxCopies, disks }) {
     console.log('Available CPU parallelism:', cpus)
     console.log('Available memory:', bytes(memoryBytes))
     console.log('Suggested limits across all disks: tasks', maxTasks, '| copies', maxCopies)
     console.log('Suggested concurrent tasks per disk (one stage at a time):')
-    for (const { disk, metadata, hashing, copying, verification } of disks) {
-        console.log('  ' + (disk ?? 'Unknown storage') + ':',
-            'metadata', metadata, '| hashing', hashing, '| copying', copying, '| verification', verification)
-    }
+    for (const limits of disks) printStageLimits(limits.disk ?? 'Unknown storage', limits)
+}
+
+function printStoragePlan({ sources, concurrency }) {
+    console.log('Storage plan (recommendations only):')
+    sources.forEach(({ move, limits }, i) => {
+        printStageLimits('Source ' + (i + 1), limits)
+        console.log('    Move recommendation:', moveAdvice[move])
+    })
+    console.log('Hardware limits before destination checks:')
+    printConcurrency(concurrency)
 }
 
 function printTopology({ sources, destination, topology }) {
@@ -105,14 +117,11 @@ async function run() {
                 return
             }
             const report = await inspectStorage(paths.sources, paths.dest, mounts)
-            report.sources.forEach((source, i) => {
-                printStorage('Source ' + (i + 1), source)
-                console.log('  Move recommendation:', moveAdvice[recommendMove(source, report.destination)])
-            })
+            report.sources.forEach((source, i) => printStorage('Source ' + (i + 1), source))
             if (paths.omitted) console.log('Skipped duplicate and nested paths:', paths.omitted)
             printStorage('Destination', report.destination)
             printTopology(report)
-            printConcurrency(report.concurrency)
+            printStoragePlan(report)
             return
         }
         const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal, progress })
