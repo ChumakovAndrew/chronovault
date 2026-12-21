@@ -4,14 +4,8 @@ import { createInterface } from 'node:readline/promises'
 import { bytes, createProgress } from './utils/progress.js'
 import { getArgs, help } from './helpers/args.helper.js'
 import { archive, resolveArchivePaths } from './utils/archive.js'
-import { inspectStorage } from './utils/storage.js'
+import { inspectStorage, recommendMove } from './utils/storage.js'
 import { closeMetadataReader } from './utils/readMetadata.js'
-
-if (process.argv.length === 3 && ['--help', '--version'].includes(process.argv[2])) {
-    console.log(process.argv[2] === '--help' ? help : pkg.version)
-} else {
-    await run()
-}
 
 function printStorage(label, report) {
     console.log(label + ':', report.path)
@@ -34,6 +28,15 @@ function printStorage(label, report) {
     console.log('  Total:', bytes(Number(report.totalBytes)))
     console.log('  Used:', bytes(Number(report.usedBytes)))
     console.log('  Available:', bytes(Number(report.availableBytes)))
+}
+
+const moveAdvice = {
+    'blocked-destination': 'Unavailable (destination mounted read-only)',
+    'no-hard-links': 'Unavailable (destination lacks hard links)',
+    'blocked-source': 'Copy only (source mounted read-only)',
+    unknown: 'Unknown (destination capabilities unconfirmed)',
+    'verified-copy': 'Copy and verify (different mounts or filesystems)',
+    local: 'Local move candidate (same mount, check each file)'
 }
 
 function printTopology({ sources, destination, topology }) {
@@ -90,7 +93,10 @@ async function run() {
                 return
             }
             const report = await inspectStorage(paths.sources, paths.dest, mounts)
-            report.sources.forEach((source, i) => printStorage('Source ' + (i + 1), source))
+            report.sources.forEach((source, i) => {
+                printStorage('Source ' + (i + 1), source)
+                console.log('  Move recommendation:', moveAdvice[recommendMove(source, report.destination)])
+            })
             if (paths.omitted) console.log('Skipped duplicate and nested paths:', paths.omitted)
             printStorage('Destination', report.destination)
             printTopology(report)
@@ -110,4 +116,10 @@ async function run() {
     } finally {
         await closeMetadataReader()
     }
+}
+
+if (process.argv.length === 3 && ['--help', '--version'].includes(process.argv[2])) {
+    console.log(process.argv[2] === '--help' ? help : pkg.version)
+} else {
+    await run()
 }

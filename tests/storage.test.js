@@ -7,7 +7,30 @@ import { join } from 'node:path'
 import { getArgs } from '../helpers/args.helper.js'
 import { archive } from '../utils/archive.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
-import { checkMounts, availableBytes, findMountPoint, inspectMount, inspectSpace, storageTopology } from '../utils/storage.js'
+import {
+    checkMounts, availableBytes, findMountPoint, inspectMount, inspectSpace, storageTopology, recommendMove
+} from '../utils/storage.js'
+
+test('move advice distinguishes mount boundaries from shared hardware', () => {
+    const root = { filesystem: 'ext4', mountPoint: '/', deviceId: '8:1', readOnly: false }
+    assert.equal(recommendMove(root, { ...root }), 'local')
+    assert.equal(recommendMove(root, { ...root, mountPoint: '/bind' }), 'verified-copy')
+    assert.equal(recommendMove(root, { ...root, mountPoint: '/data', deviceId: '8:2' }), 'verified-copy')
+    const home = { ...root, filesystem: 'btrfs', deviceId: '0:33', mountPoint: '/home' }
+    assert.equal(recommendMove(home, { ...home, mountPoint: '/' }), 'verified-copy')
+})
+
+test('move advice respects read-only mounts and uncertain destination capabilities', () => {
+    const root = { filesystem: 'xfs', mountPoint: '/', deviceId: '8:1', readOnly: false }
+    const ro = { ...root, mountPoint: '/usb', readOnly: true }
+    assert.equal(recommendMove(ro, root), 'blocked-source')
+    assert.equal(recommendMove(root, ro), 'blocked-destination')
+    assert.equal(recommendMove(ro, ro), 'blocked-destination')
+    for (const filesystem of ['vfat', 'msdos', 'exfat']) {
+        assert.equal(recommendMove(root, { ...root, filesystem }), 'no-hard-links')
+    }
+    assert.equal(recommendMove(root, { ...root, filesystem: 'fuseblk' }), 'unknown')
+})
 
 test('groups shared disks across partitions and partially overlapping volumes', () => {
     const sources = [
@@ -100,6 +123,7 @@ test('--inspect reports sources and the existing destination ancestor without cr
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /Source 1: .*src\n/)
     assert.match(result.stdout, /Source 2: .*my photos\n/)
+    assert.equal(result.stdout.match(/Move recommendation: (?!undefined).+/g)?.length, 2)
     assert.match(result.stdout, /Destination: .*dest\/nested\n/)
     assert.ok(result.stdout.includes('Measured at: ' + root + '\n'))
     assert.match(result.stdout, /Shared backing disks:\n  .*Source 1, Source 2, Destination/)

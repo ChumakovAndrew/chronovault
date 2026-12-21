@@ -142,6 +142,19 @@ export function storageTopology(sources, destination) {
     return { shared, unknown }
 }
 
+// Root-level advice only. Permissions and per-file boundaries still need runtime checks.
+export function recommendMove(source, destination) {
+    if (destination.readOnly) return 'blocked-destination'
+    if (['vfat', 'msdos', 'exfat'].includes(destination.filesystem)) return 'no-hard-links'
+    if (source.readOnly) return 'blocked-source'
+    if (!['ext2', 'ext3', 'ext4', 'xfs', 'btrfs'].includes(destination.filesystem)) return 'unknown'
+    // A bind mount can share a device number but still reject cross-mount renames.
+    if (source.mountPoint !== destination.mountPoint || source.deviceId !== destination.deviceId) {
+        return 'verified-copy'
+    }
+    return 'local'
+}
+
 export async function inspectStorage(sources, dest, mounts) {
     const info = await readFile('/proc/self/mountinfo', 'utf8')
     checkMounts([...sources, dest], mounts, info)
