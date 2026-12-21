@@ -20,19 +20,28 @@ function dateRank({ source, time }) {
 }
 
 // Keep all ties, including conflicting days, for the group resolver.
-export function preferredCaptureDates(dates) {
+export function rankCaptureDates(dates) {
     const preferred = []
     let best = Infinity
+    let firstDay
+    let disagreement = false
     for (const date of dates) {
         const rank = dateRank(date)
-        if (rank === null || rank > best) continue
+        if (rank === null) continue
+        firstDay ??= date.date
+        if (date.date !== firstDay) disagreement = true
+        if (rank > best) continue
         if (rank < best) {
             preferred.length = 0
             best = rank
         }
         preferred.push(date)
     }
-    return preferred
+    return { preferred, disagreement }
+}
+
+export function preferredCaptureDates(dates) {
+    return rankCaptureDates(dates).preferred
 }
 
 function validOffset(value) {
