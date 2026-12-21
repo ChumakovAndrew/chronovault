@@ -1,8 +1,7 @@
 {
-  "name": "archiver",
+  "name": "chronovault",
   "version": "1.1.1",
-  "description": "",
-  "main": "index.js",
+  "description": "A CLI tool for organizing files into chronological archives with metadata-based sorting, duplicate detection, SHA-256 integrity verification, and crash recovery.",
   "type": "module",
   "scripts": {
     "start": "node main.js",
