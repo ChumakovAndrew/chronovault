@@ -74,9 +74,18 @@ export function checkMounts(paths, required, mountinfo) {
     }
 }
 
+export async function inspectSpace(path) {
+    const { blocks, bfree, bavail, bsize } = await statfs(path, { bigint: true })
+    // Reserved blocks are free but may be unavailable to ordinary users.
+    return {
+        totalBytes: blocks * bsize,
+        usedBytes: (blocks - bfree) * bsize,
+        availableBytes: bavail * bsize
+    }
+}
+
 export async function availableBytes(path, needed = 0n) {
-    const { bavail, bsize } = await statfs(path, { bigint: true })
-    const free = bavail * bsize
+    const { availableBytes: free } = await inspectSpace(path)
     if (free < needed) {
         throw Object.assign(new Error('ENOSPC: insufficient space at ' + path +
             '. Free space: ' + free + ' bytes, file size: ' + needed + ' bytes'), { code: 'ENOSPC' })

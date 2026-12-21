@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { getArgs } from '../helpers/args.helper.js'
 import { archive } from '../utils/archive.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
-import { checkMounts, availableBytes, findMountPoint, inspectMount } from '../utils/storage.js'
+import { checkMounts, availableBytes, findMountPoint, inspectMount, inspectSpace } from '../utils/storage.js'
 
 test('mount inspection respects both mount and superblock options', () => {
     const info = [
@@ -96,7 +96,30 @@ for (const role of ['src', 'dest']) {
 
 test('checks bytes available to the current user with bigint precision', async t => {
     const { root } = await setup(t)
+    const space = await inspectSpace(root)
+    assert.equal(typeof space.totalBytes, 'bigint')
+    assert.equal(typeof space.usedBytes, 'bigint')
+    assert.equal(typeof space.availableBytes, 'bigint')
     await assert.rejects(availableBytes(root, 2n ** 80n), { code: 'ENOSPC' })
+})
+
+test('reserved blocks are neither used nor available for copying', () => {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import fs from 'node:fs/promises'
+        import { syncBuiltinESMExports } from 'node:module'
+        import assert from 'node:assert/strict'
+        import { inspectSpace, availableBytes } from './utils/storage.js'
+        fs.statfs = async () => ({ blocks: 2n ** 54n + 1n, bfree: 3n, bavail: 1n, bsize: 4096n })
+        syncBuiltinESMExports()
+        assert.deepEqual(await inspectSpace('/'), {
+            totalBytes: (2n ** 54n + 1n) * 4096n,
+            usedBytes: (2n ** 54n - 2n) * 4096n,
+            availableBytes: 4096n
+        })
+        assert.equal(await availableBytes('/', 4096n), 4096n)
+        await assert.rejects(availableBytes('/', 4097n), { code: 'ENOSPC' })
+    `], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
 })
 
 // Fault injection is isolated to the CLI child. No real volume is filled or unmounted.
@@ -123,7 +146,7 @@ function run(src, dest, mode) {
             return write.call(this, data, ...args)
         }
         if (mode === 'low') {
-            fs.statfs = async () => ({ bavail: 0n, bsize: 4096n })
+            fs.statfs = async () => ({ blocks: 100n, bfree: 0n, bavail: 0n, bsize: 4096n })
             syncBuiltinESMExports()
         }
         await import('./main.js')
