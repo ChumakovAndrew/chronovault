@@ -91,10 +91,16 @@ async function run() {
     process.on('SIGINT', interrupt)
     process.on('SIGTERM', interrupt)
 
-    async function confirm({ sources, dest, omitted, dedup, free }) {
+    async function confirm({ sources, dest, omitted, dedup, free, plan }) {
         console.log('Sources (' + sources.length + ')')
-        for (const source of sources) console.log('  ' + source)
+        plan.sources.forEach((source, i) => console.log('  Source ' + (i + 1) + ':', source.path))
+        console.log('Destination filesystem:', plan.destination.filesystem, 'at', plan.destination.mountPoint)
         console.log('Free space at destination (bytes):', String(free))
+        if (plan.destination.hardLinks === 'unknown') {
+            console.log('Warning: Hard link support is unconfirmed. Copying may fail.')
+        }
+        printTopology(plan)
+        console.log('Import mode: sequential copy with SHA-256 verification. Originals stay in place.')
         if (omitted) console.log('Skipped duplicate and nested paths:', omitted)
         if (dedup) console.log('Duplicates will be copied to duplicates/')
         const rl = createInterface({ input: process.stdin, output: process.stdout })

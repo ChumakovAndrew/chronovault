@@ -214,6 +214,63 @@ test('--inspect rejects missing sources, unmounted paths and incompatible option
     await assert.rejects(stat(dest), { code: 'ENOENT' })
 })
 
+function preflight(src, dest, info, input = 'no\n') {
+    const script = `
+        import fs from 'node:fs/promises'
+        import { syncBuiltinESMExports } from 'node:module'
+        const read = fs.readFile
+        const real = fs.realpath
+        const snapshots = JSON.parse(process.env.MOUNTS)
+        fs.readFile = async (path, ...args) => path === '/proc/self/mountinfo'
+            ? snapshots.length > 1 ? snapshots.shift() : snapshots[0]
+            : read(path, ...args)
+        fs.realpath = async (path, ...args) => {
+            if (String(path).startsWith('/sys/')) throw Object.assign(new Error('No sysfs'), { code: 'ENOENT' })
+            return real(path, ...args)
+        }
+        syncBuiltinESMExports()
+        await import('./main.js')
+    `
+    return spawnSync(process.execPath, ['--input-type=module', '-e', script, 'main.js', '-src', src, '-dest', dest],
+        { input, encoding: 'utf8', timeout: 15000, env: { ...process.env, MOUNTS: JSON.stringify(info) } })
+}
+
+test('normal import explains storage before confirmation even without sysfs and leaves no files on decline', async t => {
+    const { src, dest } = await setup(t)
+    const result = preflight(src, dest, ['1 0 8:1 / / rw - fuseblk /dev/a rw'])
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Destination filesystem: fuseblk[\s\S]*Hard link support is unconfirmed/)
+    assert.match(result.stdout, /Unknown backing disk for: Source 1, Destination[\s\S]*sequential copy[\s\S]*yes\/no/)
+    await assert.rejects(stat(dest), { code: 'ENOENT' })
+})
+
+test('incompatible mounts stop import before prompting and are rechecked after confirmation', async t => {
+    const { src, dest } = await setup(t)
+    const writable = '1 0 8:1 / / rw - ext4 /dev/a rw'
+    const readOnly = '1 0 8:1 / / ro - ext4 /dev/a rw'
+    for (const [mount, message] of [[readOnly, /read-only/], ['1 0 8:1 / / rw - exfat /dev/a rw', /hard links/]]) {
+        const result = preflight(src, dest, [mount], 'yes\n')
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, message)
+        assert.doesNotMatch(result.stdout, /yes\/no/)
+    }
+    const changed = preflight(src, dest, [writable, readOnly], 'yes\n')
+    assert.equal(changed.status, 1)
+    assert.match(changed.stdout, /yes\/no/)
+    assert.match(changed.stderr, /read-only/)
+    await assert.rejects(stat(dest), { code: 'ENOENT' })
+})
+
+test('a new mount under the inspected parent stops import before directory creation', async t => {
+    const { src, dest } = await setup(t)
+    const initial = '1 0 8:1 / / rw - ext4 /dev/a rw'
+    const changed = initial + '\n2 1 8:2 / ' + dest + ' rw - ext4 /dev/b rw'
+    const result = preflight(src, join(dest, 'nested'), [initial, changed], 'yes\n')
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Destination mount changed/)
+    await assert.rejects(stat(dest), { code: 'ENOENT' })
+})
+
 test('unmounted custom path stops CLI before confirmation or archive creation', async t => {
     const { src, dest, root } = await setup(t)
     const result = spawnSync(process.execPath, ['main.js', '-src', src, '-dest', dest, '-mount', root],

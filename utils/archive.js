@@ -146,7 +146,7 @@ export async function archive(src, destination, confirm, { dedup = false, signal
     for (const failure of failures) console.error(failure.source, failure.error)
     if (!sources.length) throw new Error('No sources available')
     const storage = await monitorStorage(sources, dest, mounts)
-    if (confirm && !await confirm({ sources, dest, omitted, dedup, free: storage.free })) return
+    if (confirm && !await confirm({ sources, dest, omitted, dedup, free: storage.free, plan: storage.plan })) return
 
     if (signal?.aborted) return
     progress?.start()

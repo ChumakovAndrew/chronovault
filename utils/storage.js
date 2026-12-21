@@ -212,23 +212,30 @@ export async function inspectStorage(sources, dest, mounts) {
     return buildStoragePlan(reports, destination)
 }
 
-export async function monitorStorage(sources, dest, mounts) {
-    const paths = [...sources, dest]
-    async function validateMounts() {
-        if (mounts.length || paths.some(path => /^\/(?:mnt|media|run\/media)(?:\/|$)/.test(path))) {
-            checkMounts(paths, mounts, await readFile('/proc/self/mountinfo', 'utf8'))
-        }
+function checkDestination(mount) {
+    if (mount.readOnly) throw new Error('Destination mounted read-only: ' + mount.mountPoint)
+    if (hardLinkSupport(mount.filesystem) === 'unsupported') {
+        throw new Error('Destination requires hard links, unsupported by ' + mount.filesystem)
     }
-    await validateMounts()
+}
+
+export async function monitorStorage(sources, dest, mounts) {
+    const plan = await inspectStorage(sources, dest, mounts)
+    checkDestination(plan.destination)
     const roots = new Map()
     for (const source of sources) roots.set(source, await identify(source))
-    const parent = await existingParent(dest)
+    const parent = plan.destination.measuredAt
     let destination = await identify(parent)
-    const free = await availableBytes(parent)
     return {
-        free,
+        plan,
+        free: plan.destination.availableBytes,
         async beforeCreate() {
-            await validateMounts()
+            const info = await readFile('/proc/self/mountinfo', 'utf8')
+            checkMounts([...sources, dest], mounts, info)
+            const current = inspectMount(dest, info)
+            if (!current || current.deviceId !== plan.destination.deviceId ||
+                current.mountPoint !== plan.destination.mountPoint) throw new Error('Destination mount changed')
+            checkDestination(current)
             await verify(destination)
             for (const root of roots.values()) await verify(root)
         },
