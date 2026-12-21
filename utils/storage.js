@@ -123,6 +123,25 @@ async function existingParent(dest) {
     return parent
 }
 
+// Compare only the inspected roots. A multi-device volume can share just one disk.
+export function storageTopology(sources, destination) {
+    const disks = new Map()
+    const unknown = []
+    for (const root of [...sources, destination]) {
+        const names = new Set(root.blockDevices.map(device => device.disk))
+        if (!names.size) unknown.push(root.path)
+        for (const name of names) {
+            if (!disks.has(name)) disks.set(name, [])
+            disks.get(name).push(root.path)
+        }
+    }
+    const shared = []
+    for (const [disk, paths] of disks) {
+        if (paths.length > 1) shared.push({ disk, paths })
+    }
+    return { shared, unknown }
+}
+
 export async function inspectStorage(sources, dest, mounts) {
     const info = await readFile('/proc/self/mountinfo', 'utf8')
     checkMounts([...sources, dest], mounts, info)
@@ -138,7 +157,8 @@ export async function inspectStorage(sources, dest, mounts) {
     }
     const reports = []
     for (const source of sources) reports.push(await describe(source))
-    return { sources: reports, destination: await describe(dest, parent) }
+    const destination = await describe(dest, parent)
+    return { sources: reports, destination, topology: storageTopology(reports, destination) }
 }
 
 export async function monitorStorage(sources, dest, mounts) {

@@ -36,6 +36,21 @@ function printStorage(label, report) {
     console.log('  Available:', bytes(Number(report.availableBytes)))
 }
 
+function printTopology({ sources, destination, topology }) {
+    const labels = new Map(sources.map((source, i) => [source.path, 'Source ' + (i + 1)]))
+    labels.set(destination.path, 'Destination')
+    const describe = paths => paths.map(path => labels.get(path)).join(', ')
+    console.log('Shared backing disks:')
+    for (const { disk, paths } of topology.shared) {
+        console.log('  ' + disk + ':', describe(paths))
+        if (paths.includes(destination.path)) {
+            console.log('  Warning: The archive shares this disk with source data. Keep a separate backup.')
+        }
+    }
+    if (topology.unknown.length) console.log('  Unknown backing disk for:', describe(topology.unknown))
+    else if (!topology.shared.length) console.log('  None detected')
+}
+
 async function run() {
     const stop = new AbortController()
     const progress = createProgress()
@@ -78,6 +93,7 @@ async function run() {
             report.sources.forEach((source, i) => printStorage('Source ' + (i + 1), source))
             if (paths.omitted) console.log('Skipped duplicate and nested paths:', paths.omitted)
             printStorage('Destination', report.destination)
+            printTopology(report)
             return
         }
         const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal, progress })
