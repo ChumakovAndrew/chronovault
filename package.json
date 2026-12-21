@@ -10,9 +10,6 @@
   "author": "Andrew Chumakov",
   "license": "ISC",
   "dependencies": {
-    "chalk": "^5.3.0",
-    "exif-parser": "^0.1.12",
-    "exiftool-vendored": "^39.6.0",
-    "recursive-readdir": "^2.2.3"
+    "exiftool-vendored": "^39.6.0"
   }
 }
