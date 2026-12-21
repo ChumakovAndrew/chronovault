@@ -11,7 +11,7 @@ const candidates = [
 // Lower ranks win. Reuse the existing metadata order for group analysis.
 const metadataRank = new Map(candidates.map((source, index) => [source, index]))
 
-function dateRank({ source, time }) {
+export function dateRank({ source, time }) {
     if (metadataRank.has(source)) return metadataRank.get(source)
     if (source === 'FileName' && time) return candidates.length
     if (source === 'FileName' || source === 'ArchiveFileName') return candidates.length + 1

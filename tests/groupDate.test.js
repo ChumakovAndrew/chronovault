@@ -1,18 +1,49 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { collectCaptureDates } from '../helpers/resolveCaptureDate.js'
-import { analyzeGroupDate, resolveGroupDate } from '../helpers/resolveGroupDate.js'
+import { analyzeGroupDate, describeGroupDate, resolveGroupDate } from '../helpers/resolveGroupDate.js'
 
 function member(path, tags = {}) {
     return { path, dates: collectCaptureDates(tags, path) }
 }
 
 function checkOrders([a, b, c], date, status) {
+    const record = describeGroupDate([a, b, c])
+    assert.equal(record.date, date)
+    assert.equal(record.status, status)
     for (const order of [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]) {
+        assert.deepEqual(describeGroupDate(order), record)
         assert.deepEqual(analyzeGroupDate(Object.freeze(order)), { status, date }, order.map(item => item.path).join(', '))
         assert.equal(resolveGroupDate(order), date)
     }
 }
+
+test('date evidence preserves both the preferred metadata and the conflicting filename', () => {
+    const path = 'Phone/2022-09-04_123.jpg'
+    const file = member(path, { 'EXIF:DateTimeOriginal': '2021:08:15 00:01:00.007+03:00' })
+    const record = describeGroupDate([file])
+    assert.deepEqual(JSON.parse(JSON.stringify(record)), {
+        status: 'resolved-by-priority', date: '2021-08-15',
+        evidence: [
+            { path, priority: 1, source: 'EXIF:DateTimeOriginal', date: '2021-08-15',
+                time: '00:01:00', subsecond: '007', offset: '+03:00' },
+            { path, priority: 14, source: 'ArchiveFileName', date: '2022-09-04',
+                time: null, subsecond: null, offset: null }
+        ]
+    })
+    assert.equal(file.dates[0].priority, undefined)
+})
+
+test('conflicts preserve every tied path and undated files contribute no evidence', () => {
+    const a = member('Phone/2022-09-04_123.jpg')
+    const b = member('Backup/2023-05-12_456.jpg')
+    const c = member('Telegram/2022-09-04_123.jpg')
+    const record = describeGroupDate([a, b, c, member('photo.jpg')])
+    assert.equal(record.status, 'conflict')
+    assert.equal(record.date, null)
+    assert.deepEqual(record.evidence.map(item => item.path), [b.path, a.path, c.path])
+    assert.deepEqual(describeGroupDate([member('photo.jpg')]), { status: 'unknown', date: null, evidence: [] })
+})
 
 test('one filename supplies the group date in all six traversal orders', () => {
     checkOrders([
