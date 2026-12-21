@@ -2,7 +2,7 @@
 
 ![Linux](https://img.shields.io/badge/platform-Linux-334155)
 ![Node.js 22 or later](https://img.shields.io/badge/Node.js-22%2B-43853D)
-![ISC license](https://img.shields.io/badge/license-ISC-2563eb)
+![MIT license](https://img.shields.io/badge/license-MIT-2563eb)
 
 ChronoVault copies files from one or more directories into a single archive,
 groups them by year and month, and verifies each new copy with SHA-256.
@@ -231,4 +231,4 @@ duplicate detection, locking, recovery, storage checks, and progress output.
 
 ## License
 
-ISC © Andrew Chumakov
+[MIT](LICENSE) © 2024–2026 Andrew Chumakov

@@ -1,1 +1,20 @@
-/node_modules
+# Dependencies and local npm packages
+node_modules/
+/chronovault-*.tgz
+npm-debug.log*
+
+# Test coverage
+coverage/
+.nyc_output/
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
