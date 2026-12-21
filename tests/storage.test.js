@@ -7,7 +7,21 @@ import { join } from 'node:path'
 import { getArgs } from '../helpers/args.helper.js'
 import { archive } from '../utils/archive.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
-import { checkMounts, availableBytes } from '../utils/storage.js'
+import { checkMounts, availableBytes, findMountPoint } from '../utils/storage.js'
+
+test('finds the deepest mount by path component regardless of mountinfo order', () => {
+    const info = [
+        '3 2 8:3 / /mnt/disk/my\\040photos rw - ext4 /dev/c rw',
+        '1 0 8:1 / / rw - ext4 /dev/a rw',
+        '2 1 8:2 / /mnt/disk rw - ext4 /dev/b rw'
+    ].join('\n')
+    assert.equal(findMountPoint('/mnt/disk/my photos/DCIM', info), '/mnt/disk/my photos')
+    assert.equal(findMountPoint('/mnt/disk', info), '/mnt/disk')
+    assert.equal(findMountPoint('/mnt/disk2/archive', info), '/')
+    assert.equal(findMountPoint('/', info), '/')
+    assert.equal(findMountPoint('/mnt/disk', ''), undefined)
+    assert.throws(() => checkMounts(['/mnt/disk2/archive'], [], info), /No mount point/)
+})
 
 after(closeMetadataReader)
 

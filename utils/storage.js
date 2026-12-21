@@ -12,10 +12,28 @@ function contains(root, path) {
 }
 
 // Linux escapes whitespace and backslashes in mountinfo as octal sequences.
-export function checkMounts(paths, required, mountinfo) {
-    const mounted = new Set(mountinfo.trimEnd().split('\n').map(line =>
+function mountPoints(mountinfo) {
+    return new Set(mountinfo.trimEnd().split('\n').filter(Boolean).map(line =>
         line.split(' ', 5)[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
     ))
+}
+
+function closestMount(path, mounted) {
+    let point = path
+    while (!mounted.has(point)) {
+        if (point === '/') return undefined
+        point = dirname(point)
+    }
+    return point
+}
+
+// The caller supplies a canonical absolute path. No filesystem access is needed.
+export function findMountPoint(path, mountinfo) {
+    return closestMount(resolve(path), mountPoints(mountinfo))
+}
+
+export function checkMounts(paths, required, mountinfo) {
+    const mounted = mountPoints(mountinfo)
     for (const point of required) {
         const path = resolve(point)
         if (path === '/' || !paths.some(item => contains(path, item))) {
@@ -26,9 +44,8 @@ export function checkMounts(paths, required, mountinfo) {
     for (const path of paths) {
         const base = ['/mnt', '/media', '/run/media'].find(root => contains(root, path))
         if (!base) continue
-        let point = path
-        while (point !== base && !mounted.has(point)) point = dirname(point)
-        if (!mounted.has(point)) throw new Error('No mount point found for ' + path)
+        const point = closestMount(path, mounted)
+        if (!point || !contains(base, point)) throw new Error('No mount point found for ' + path)
     }
 }
 
