@@ -1,6 +1,7 @@
 import { lstat, readFile, statfs } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { resolveBlockDevice, resolveBtrfsDevices } from './blockDevice.js'
+import { recommendConcurrency } from './concurrency.js'
 
 const fatalCodes = new Set(['ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'ENODEV', 'ENXIO', 'ESTALE', 'ENOTCONN'])
 
@@ -182,7 +183,11 @@ export async function inspectStorage(sources, dest, mounts) {
     const reports = []
     for (const source of sources) reports.push(await describe(source))
     const destination = await describe(dest, parent)
-    return { sources: reports, destination, topology: storageTopology(reports, destination) }
+    return {
+        sources: reports, destination,
+        topology: storageTopology(reports, destination),
+        concurrency: recommendConcurrency(reports, destination)
+    }
 }
 
 export async function monitorStorage(sources, dest, mounts) {

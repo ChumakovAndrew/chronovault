@@ -40,6 +40,14 @@ const moveAdvice = {
     local: 'Local move candidate (same mount, check each file)'
 }
 
+function printConcurrency(recommendations) {
+    console.log('Suggested concurrent tasks per disk (one stage at a time):')
+    for (const { disk, metadata, hashing, copying, verification } of recommendations) {
+        console.log('  ' + (disk ?? 'Unknown storage') + ':',
+            'metadata', metadata, '| hashing', hashing, '| copying', copying, '| verification', verification)
+    }
+}
+
 function printTopology({ sources, destination, topology }) {
     const labels = new Map(sources.map((source, i) => [source.path, 'Source ' + (i + 1)]))
     labels.set(destination.path, 'Destination')
@@ -101,6 +109,7 @@ async function run() {
             if (paths.omitted) console.log('Skipped duplicate and nested paths:', paths.omitted)
             printStorage('Destination', report.destination)
             printTopology(report)
+            printConcurrency(report.concurrency)
             return
         }
         const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal, progress })

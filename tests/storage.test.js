@@ -137,6 +137,7 @@ test('--inspect reports sources and the existing destination ancestor without cr
     assert.match(result.stdout, /Destination: .*dest\/nested\n/)
     assert.ok(result.stdout.includes('Measured at: ' + root + '\n'))
     assert.match(result.stdout, /Shared backing disks:\n  .*Source 1, Source 2, Destination/)
+    assert.match(result.stdout, /Suggested concurrent tasks per disk .*\n  .+: metadata \d+ \| hashing \d+ \| copying \d+ \| verification \d+/)
     if (result.stdout.includes('Unknown backing disk for:')) {
         assert.doesNotMatch(result.stdout, /None detected|Warning:/)
     } else {
