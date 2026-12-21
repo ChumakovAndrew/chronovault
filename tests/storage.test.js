@@ -7,7 +7,24 @@ import { join } from 'node:path'
 import { getArgs } from '../helpers/args.helper.js'
 import { archive } from '../utils/archive.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
-import { checkMounts, availableBytes, findMountPoint, inspectMount, inspectSpace } from '../utils/storage.js'
+import { checkMounts, availableBytes, findMountPoint, inspectMount, inspectSpace, storageTopology } from '../utils/storage.js'
+
+test('groups shared disks across partitions and partially overlapping volumes', () => {
+    const sources = [
+        { path: '/a', blockDevices: [{ name: 'sda1', disk: 'sda' }, { name: 'sda2', disk: 'sda' }] },
+        { path: '/b', blockDevices: [{ name: 'sda3', disk: 'sda' }, { name: 'sdb1', disk: 'sdb' }] },
+        { path: '/c', blockDevices: [] }
+    ]
+    const dest = { path: '/archive', blockDevices: [{ disk: 'sdb' }, { disk: 'sdc' }] }
+    assert.deepEqual(storageTopology(sources, dest), {
+        shared: [{ disk: 'sda', paths: ['/a', '/b'] }, { disk: 'sdb', paths: ['/b', '/archive'] }],
+        unknown: ['/c']
+    })
+    assert.deepEqual(storageTopology([sources[0]], dest), { shared: [], unknown: [] })
+    assert.deepEqual(storageTopology([sources[2]], { path: '/archive', blockDevices: [] }), {
+        shared: [], unknown: ['/c', '/archive']
+    })
+})
 
 test('mount inspection respects both mount and superblock options', () => {
     const info = [
@@ -16,10 +33,10 @@ test('mount inspection respects both mount and superblock options', () => {
         '3 1 0:45 / /net rw - nfs4 host:/photos ro,vers=4'
     ].join('\n')
     assert.deepEqual(inspectMount('/home', info), {
-        mountPoint: '/', deviceId: '8:1', filesystem: 'ext4', readOnly: false
+        mountPoint: '/', deviceId: '8:1', filesystem: 'ext4', mountSource: '/dev/a', readOnly: false
     })
     assert.deepEqual(inspectMount('/my photos/DCIM', info), {
-        mountPoint: '/my photos', deviceId: '0:33', filesystem: 'btrfs', readOnly: true
+        mountPoint: '/my photos', deviceId: '0:33', filesystem: 'btrfs', mountSource: '/dev/b', readOnly: true
     })
     assert.equal(inspectMount('/net', info).readOnly, true)
     assert.equal(inspectMount('/', ''), undefined)
@@ -85,7 +102,14 @@ test('--inspect reports sources and the existing destination ancestor without cr
     assert.match(result.stdout, /Source 2: .*my photos\n/)
     assert.match(result.stdout, /Destination: .*dest\/nested\n/)
     assert.ok(result.stdout.includes('Measured at: ' + root + '\n'))
-    for (const label of ['Mount point', 'Filesystem', 'Device ID', 'Mount mode', 'Total', 'Used', 'Available']) {
+    assert.match(result.stdout, /Shared backing disks:\n  .*Source 1, Source 2, Destination/)
+    if (result.stdout.includes('Unknown backing disk for:')) {
+        assert.doesNotMatch(result.stdout, /None detected|Warning:/)
+    } else {
+        assert.match(result.stdout, /Warning: The archive shares this disk/)
+    }
+    for (const label of ['Mount point', 'Filesystem', 'Device ID', 'Block device', 'Backing disk',
+        'Disk type', 'Transport', 'Mount mode', 'Total', 'Used', 'Available']) {
         assert.equal(result.stdout.split('  ' + label + ': ').length, 4)
     }
     assert.doesNotMatch(result.stdout, /yes\/no/)

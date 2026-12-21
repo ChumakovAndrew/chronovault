@@ -1,5 +1,6 @@
 import { lstat, readFile, statfs } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
+import { resolveBlockDevice, resolveBtrfsDevices } from './blockDevice.js'
 
 const fatalCodes = new Set(['ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'ENODEV', 'ENXIO', 'ESTALE', 'ENOTCONN'])
 
@@ -54,7 +55,10 @@ export function inspectMount(path, mountinfo) {
     if (modes.some(mode => mode !== 'ro' && mode !== 'rw')) {
         throw new Error('Invalid mount mode for ' + mountPoint)
     }
-    return { mountPoint, deviceId, filesystem: fields[separator + 1], readOnly: modes.includes('ro') }
+    return {
+        mountPoint, deviceId, filesystem: fields[separator + 1],
+        mountSource: fields[separator + 2], readOnly: modes.includes('ro')
+    }
 }
 
 export function checkMounts(paths, required, mountinfo) {
@@ -119,6 +123,25 @@ async function existingParent(dest) {
     return parent
 }
 
+// Compare only the inspected roots. A multi-device volume can share just one disk.
+export function storageTopology(sources, destination) {
+    const disks = new Map()
+    const unknown = []
+    for (const root of [...sources, destination]) {
+        const names = new Set(root.blockDevices.map(device => device.disk))
+        if (!names.size) unknown.push(root.path)
+        for (const name of names) {
+            if (!disks.has(name)) disks.set(name, [])
+            disks.get(name).push(root.path)
+        }
+    }
+    const shared = []
+    for (const [disk, paths] of disks) {
+        if (paths.length > 1) shared.push({ disk, paths })
+    }
+    return { shared, unknown }
+}
+
 export async function inspectStorage(sources, dest, mounts) {
     const info = await readFile('/proc/self/mountinfo', 'utf8')
     checkMounts([...sources, dest], mounts, info)
@@ -127,11 +150,15 @@ export async function inspectStorage(sources, dest, mounts) {
     async function describe(path, measuredAt = path) {
         const mount = inspectMount(measuredAt, info)
         if (!mount) throw new Error('No mount point found for ' + measuredAt)
-        return { path, measuredAt, ...mount, ...await inspectSpace(measuredAt) }
+        const blockDevices = mount.filesystem === 'btrfs'
+            ? await resolveBtrfsDevices(mount.mountSource)
+            : [await resolveBlockDevice(mount.deviceId)].filter(Boolean)
+        return { path, measuredAt, ...mount, blockDevices: blockDevices ?? [], ...await inspectSpace(measuredAt) }
     }
     const reports = []
     for (const source of sources) reports.push(await describe(source))
-    return { sources: reports, destination: await describe(dest, parent) }
+    const destination = await describe(dest, parent)
+    return { sources: reports, destination, topology: storageTopology(reports, destination) }
 }
 
 export async function monitorStorage(sources, dest, mounts) {

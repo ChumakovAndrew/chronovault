@@ -19,10 +19,36 @@ function printStorage(label, report) {
     console.log('  Mount point:', report.mountPoint)
     console.log('  Filesystem:', report.filesystem)
     console.log('  Device ID:', report.deviceId)
+    const devices = report.blockDevices.map(device => device.name)
+    const disks = new Map(report.blockDevices.map(device => [device.disk, device]))
+    function diskValues(field) {
+        return [...disks].map(([disk, device]) =>
+            disks.size > 1 ? disk + ' (' + device[field] + ')' : device[field]
+        ).join(', ') || 'unknown'
+    }
+    console.log('  Block device:', devices.join(', ') || 'unknown')
+    console.log('  Backing disk:', [...disks.keys()].join(', ') || 'unknown')
+    console.log('  Disk type:', diskValues('type'))
+    console.log('  Transport:', diskValues('transport'))
     console.log('  Mount mode:', report.readOnly ? 'read-only' : 'read-write')
     console.log('  Total:', bytes(Number(report.totalBytes)))
     console.log('  Used:', bytes(Number(report.usedBytes)))
     console.log('  Available:', bytes(Number(report.availableBytes)))
+}
+
+function printTopology({ sources, destination, topology }) {
+    const labels = new Map(sources.map((source, i) => [source.path, 'Source ' + (i + 1)]))
+    labels.set(destination.path, 'Destination')
+    const describe = paths => paths.map(path => labels.get(path)).join(', ')
+    console.log('Shared backing disks:')
+    for (const { disk, paths } of topology.shared) {
+        console.log('  ' + disk + ':', describe(paths))
+        if (paths.includes(destination.path)) {
+            console.log('  Warning: The archive shares this disk with source data. Keep a separate backup.')
+        }
+    }
+    if (topology.unknown.length) console.log('  Unknown backing disk for:', describe(topology.unknown))
+    else if (!topology.shared.length) console.log('  None detected')
 }
 
 async function run() {
@@ -67,6 +93,7 @@ async function run() {
             report.sources.forEach((source, i) => printStorage('Source ' + (i + 1), source))
             if (paths.omitted) console.log('Skipped duplicate and nested paths:', paths.omitted)
             printStorage('Destination', report.destination)
+            printTopology(report)
             return
         }
         const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal, progress })
