@@ -22,6 +22,26 @@ async function diskType(disk) {
     }
 }
 
+async function diskTransport(disk, type, sys) {
+    // PCI ancestors are common to both USB and SATA controllers.
+    if (/\/usb\d+\//.test(disk)) return 'USB'
+    try {
+        if (type === 'NVMe') {
+            const transport = await readFile(join(disk, 'device/transport'), 'utf8')
+            return transport.trim() === 'pcie' ? 'PCIe' : 'unknown'
+        }
+        const port = disk.match(/\/ata(\d+)\//)
+        if (port) {
+            const speed = await readFile(join(sys, 'class/ata_link', 'link' + port[1], 'sata_spd'), 'utf8')
+            if (/^\d+(?:\.\d+)? Gbps$/.test(speed.trim())) return 'SATA'
+        }
+        return 'unknown'
+    } catch (error) {
+        if (unavailable(error)) return 'unknown'
+        throw error
+    }
+}
+
 // Resolve a directly mapped disk or partition. Filesystem IDs can also be synthetic.
 export async function resolveBlockDevice(deviceId, sys = '/sys') {
     if (!/^\d+:\d+$/.test(deviceId)) return null
@@ -33,7 +53,9 @@ export async function resolveBlockDevice(deviceId, sys = '/sys') {
         const disk = partition ? dirname(node) : node
         if (disk.startsWith(join(sys, 'devices/virtual') + '/')) return null
         if (partition && !/^DEVTYPE=disk$/m.test(await readFile(join(disk, 'uevent'), 'utf8'))) return null
-        return { name: basename(node), disk: basename(disk), type: await diskType(disk) }
+        const type = await diskType(disk)
+        const transport = await diskTransport(disk, type, sys)
+        return { name: basename(node), disk: basename(disk), type, transport }
     } catch (error) {
         if (unavailable(error)) return null
         throw error

@@ -20,11 +20,16 @@ function printStorage(label, report) {
     console.log('  Filesystem:', report.filesystem)
     console.log('  Device ID:', report.deviceId)
     const devices = report.blockDevices.map(device => device.name)
-    const disks = new Map(report.blockDevices.map(device => [device.disk, device.type]))
+    const disks = new Map(report.blockDevices.map(device => [device.disk, device]))
+    function diskValues(field) {
+        return [...disks].map(([disk, device]) =>
+            disks.size > 1 ? disk + ' (' + device[field] + ')' : device[field]
+        ).join(', ') || 'unknown'
+    }
     console.log('  Block device:', devices.join(', ') || 'unknown')
     console.log('  Backing disk:', [...disks.keys()].join(', ') || 'unknown')
-    const types = [...disks].map(([disk, type]) => disks.size > 1 ? disk + ' (' + type + ')' : type)
-    console.log('  Disk type:', types.join(', ') || 'unknown')
+    console.log('  Disk type:', diskValues('type'))
+    console.log('  Transport:', diskValues('transport'))
     console.log('  Mount mode:', report.readOnly ? 'read-only' : 'read-write')
     console.log('  Total:', bytes(Number(report.totalBytes)))
     console.log('  Used:', bytes(Number(report.usedBytes)))

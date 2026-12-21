@@ -31,15 +31,23 @@ test('resolves whole disks and sibling partitions by sysfs ancestry', async t =>
     const disk = 'pci/nvme/nvme0n1'
     await add('259:0', disk, 'disk')
     await controller(disk, 'nvme')
+    const transport = join(sys, 'devices', disk, 'device/transport')
+    assert.equal((await resolveBlockDevice('259:0', sys)).transport, 'unknown')
+    await writeFile(transport, 'tcp\n')
+    assert.equal((await resolveBlockDevice('259:0', sys)).transport, 'unknown')
+    await writeFile(transport, 'pcie\n')
     await add('259:1', disk + '/nvme0n1p1', 'partition')
     await add('259:2', disk + '/nvme0n1p2', 'partition')
     for (const [id, name] of [['259:0', 'nvme0n1'], ['259:1', 'nvme0n1p1'], ['259:2', 'nvme0n1p2']]) {
-        assert.deepEqual(await resolveBlockDevice(id, sys), { name, disk: 'nvme0n1', type: 'NVMe' })
+        assert.deepEqual(await resolveBlockDevice(id, sys), { name, disk: 'nvme0n1', type: 'NVMe', transport: 'PCIe' })
     }
 })
 
 test('classifies direct ATA disks using the parent queue and refuses ambiguous media', async t => {
     const { sys, add, controller } = await setup(t)
+    const link = join(sys, 'class/ata_link/link3')
+    await mkdir(link, { recursive: true })
+    await writeFile(join(link, 'sata_spd'), '6.0 Gbps\n')
     for (const [bus, rotation, kind, expected] of [
         ['ata3', '1', '0', 'HDD'], ['ata4', '0', '0', 'SSD'],
         ['ata5', '2', '0', 'unknown'], ['ata6', '1', '5', 'unknown'],
@@ -54,7 +62,9 @@ test('classifies direct ATA disks using the parent queue and refuses ambiguous m
         await writeFile(join(disk, 'device/type'), kind)
         await mkdir(join(disk, 'queue'))
         await writeFile(join(disk, 'queue/rotational'), rotation + '\n')
-        assert.equal((await resolveBlockDevice(id, sys)).type, expected, bus)
+        const device = await resolveBlockDevice(id, sys)
+        assert.equal(device.type, expected, bus)
+        assert.equal(device.transport, { ata3: 'SATA', usb1: 'USB' }[bus] ?? 'unknown', bus)
     }
 })
 
@@ -74,11 +84,13 @@ test('Btrfs resolves all members and rejects missing or ambiguous mappings', asy
     }
     const volume = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
     await member(volume, '1', 'sda1', '8:1')
-    const first = { name: 'sda1', disk: 'sda', type: 'unknown' }
+    const first = { name: 'sda1', disk: 'sda', type: 'unknown', transport: 'unknown' }
     assert.deepEqual(await resolveBtrfsDevices('/dev/sda1', sys), [first])
     assert.equal(await resolveBtrfsDevices('/dev/sdb', sys), null)
     const second = await member(volume, '2', 'sdb', '8:16')
-    assert.deepEqual(await resolveBtrfsDevices('/dev/sdb', sys), [first, { name: 'sdb', disk: 'sdb', type: 'unknown' }])
+    assert.deepEqual(await resolveBtrfsDevices('/dev/sdb', sys), [
+        first, { name: 'sdb', disk: 'sdb', type: 'unknown', transport: 'unknown' }
+    ])
     await writeFile(join(second, 'missing'), '1\n')
     assert.equal(await resolveBtrfsDevices('/dev/sda1', sys), null)
     await writeFile(join(second, 'missing'), '0\n')

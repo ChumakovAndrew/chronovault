@@ -86,7 +86,7 @@ test('--inspect reports sources and the existing destination ancestor without cr
     assert.match(result.stdout, /Destination: .*dest\/nested\n/)
     assert.ok(result.stdout.includes('Measured at: ' + root + '\n'))
     for (const label of ['Mount point', 'Filesystem', 'Device ID', 'Block device', 'Backing disk',
-        'Disk type', 'Mount mode', 'Total', 'Used', 'Available']) {
+        'Disk type', 'Transport', 'Mount mode', 'Total', 'Used', 'Available']) {
         assert.equal(result.stdout.split('  ' + label + ': ').length, 4)
     }
     assert.doesNotMatch(result.stdout, /yes\/no/)
