@@ -43,10 +43,10 @@ export async function copyFileSafe(source, destination, initialStats, operation)
         const output = await open(temporary, 'wx+', 0o600)
         try {
             const progress = operation?.progress
-            progress?.stage('Копирование', source, Number(before.size))
+            progress?.stage('Copying', source, Number(before.size))
             const original = await digestFile(input, output, progress)
             await output.sync()
-            progress?.stage('Проверка SHA-256', source, Number(before.size))
+            progress?.stage('Verifying SHA-256', source, Number(before.size))
             const copy = await digestFile(output, null, progress)
             if (BigInt(original.bytes) !== before.size ||
                 copy.bytes !== original.bytes || copy.sha256 !== original.sha256) {

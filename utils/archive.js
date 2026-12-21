@@ -64,9 +64,9 @@ async function copyUnique(source, folder, stats, duplicates, recovery, record, c
 }
 
 async function processFile(source, dest, record, dedup, recovery, check, progress) {
-    progress?.stage('Метаданные', source)
+    progress?.stage('Reading metadata', source)
     const stats = await lstat(source, { bigint: true })
-    if (!stats.isFile()) throw new Error('Ожидался обычный файл')
+    if (!stats.isFile()) throw new Error('Expected a regular file')
     for (const field of ['birthtimeNs', 'mtimeNs', 'atimeNs', 'ctimeNs']) {
         record[field] = String(stats[field])
     }
@@ -81,10 +81,10 @@ async function processFile(source, dest, record, dedup, recovery, check, progres
     }
     const current = await lstat(source, { bigint: true })
     if (['ino', 'dev', 'ctimeNs', 'mtimeNs', 'size'].some(key => stats[key] !== current[key])) {
-        throw new Error('Источник изменился при чтении метаданных')
+        throw new Error('Source changed while reading metadata')
     }
     const parts = record.capture ? record.capture.date.split('-').slice(0, 2) : ['unknown']
-    progress?.stage('Сравнение файлов', source)
+    progress?.stage('Comparing files', source)
     const match = await dedup?.index.find(source, stats)
     if (match?.source === source) {
         return { status: 'skipped', target: match.target, sha256: match.sha256 }
@@ -135,19 +135,19 @@ async function logDuplicate({ report, owners, dest, archiveId }, record) {
 }
 
 export async function archive(src, dest, confirm, { dedup = false, signal, mounts = [], progress } = {}) {
-    if ((await inspect(resolve(dest)))?.isSymbolicLink()) throw new Error('Назначение является ссылкой')
+    if ((await inspect(resolve(dest)))?.isSymbolicLink()) throw new Error('Destination is a symbolic link')
     dest = await canonical(resolve(dest))
     const inputs = Array.isArray(src) ? src : [src]
     const { sources, failures, omitted } = await resolveSources(inputs, dest)
     for (const failure of failures) console.error(failure.source, failure.error)
-    if (!sources.length) throw new Error('Нет доступных источников')
+    if (!sources.length) throw new Error('No sources available')
     const storage = await monitorStorage(sources, dest, mounts)
     if (confirm && !await confirm({ sources, dest, omitted, dedup, free: storage.free })) return
 
     if (signal?.aborted) return
     progress?.start()
     // The user may have changed the destination while the prompt was open.
-    if (await canonical(dest) !== dest) throw new Error('Назначение изменилось')
+    if (await canonical(dest) !== dest) throw new Error('Destination changed')
     await storage.beforeCreate()
     const created = await mkdir(dest, { recursive: true })
     if (created) {
@@ -199,7 +199,7 @@ async function runArchive(dest, sources, failures, dedup, signal, storage, progr
         await check()
         let entries
         try {
-            if (!(await lstat(folder)).isDirectory()) throw new Error('Нужен каталог источника')
+            if (!(await lstat(folder)).isDirectory()) throw new Error('Source must be a directory')
             entries = await readdir(folder, { withFileTypes: true })
         } catch (error) {
             rethrowStorageError(error)
@@ -245,13 +245,13 @@ async function runArchive(dest, sources, failures, dedup, signal, storage, progr
                 }
                 if (!main.logged) await manifest.writeFile(encodeRecord(dest, archiveId, pending))
                 await checkpoint()
-                console.warn('Проверена прерванная операция: ' + pending.target)
+                console.warn('Verified interrupted operation: ' + pending.target)
             } else {
-                console.warn('Копирование не завершено. Источник для повтора: ' + pending.source)
+                console.warn('Copy incomplete. Retry this source: ' + pending.source)
             }
             await recovery.finish()
         }
-        progress?.stage(dedup ? 'Индексация архива' : 'Обход каталогов')
+        progress?.stage(dedup ? 'Indexing archive' : 'Scanning directories')
         if (dedup) {
             state = await prepareDedup(dest, archiveId, report.file)
             Object.assign(totals, { duplicates: 0, uniqueBytes: 0, duplicateBytes: 0 })
@@ -259,7 +259,7 @@ async function runArchive(dest, sources, failures, dedup, signal, storage, progr
         for (const failure of failures) await log(failure)
         for (const source of sources) {
             if (signal?.aborted) break
-            progress?.stage('Обход каталогов')
+            progress?.stage('Scanning directories')
             const check = () => storage.check(source)
             await visit(source, check)
             await check()

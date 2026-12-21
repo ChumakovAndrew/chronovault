@@ -34,32 +34,32 @@ test('terminal refresh measures writes only, escapes paths and clears on stop', 
     t.mock.timers.enable({ apis: ['setInterval'] })
     progress.start()
     const file = '/photos/a\n\x1b[2J.jpg'
-    progress.stage('Копирование', file, 2048)
+    progress.stage('Copying', file, 2048)
     progress.advance(1024, true)
     t.mock.timers.tick(249)
     assert.equal(frames.length, 0)
     time = 250
     t.mock.timers.tick(1)
-    assert.match(frames.at(-1), /Копирование 50%/)
-    assert.match(frames.at(-1), /4.0 KiB\/с/)
+    assert.match(frames.at(-1), /Copying 50%/)
+    assert.match(frames.at(-1), /4.0 KiB\/s/)
     assert.doesNotMatch(frames.at(-1), /\x1b/)
     assert.equal(frames.at(-1).split('\n').length, 5)
-    progress.stage('Проверка SHA-256', file, 2048)
+    progress.stage('Verifying SHA-256', file, 2048)
     progress.advance(2048, false)
     time += 250
     t.mock.timers.tick(250)
-    assert.match(frames.at(-1), /Проверка SHA-256 100%/)
-    assert.match(frames.at(-1), /Запись 0 B\/с/)
+    assert.match(frames.at(-1), /Verifying SHA-256 100%/)
+    assert.match(frames.at(-1), /Writing 0 B\/s/)
     progress.complete({ status: 'duplicate', bytes: 2048 }, { copied: 0, duplicates: 1, skipped: 2, failed: 1 })
-    progress.stage('Копирование', file, 0)
+    progress.stage('Copying', file, 0)
     time += 250
     t.mock.timers.tick(250)
-    assert.match(frames.at(-1), /Обработано 4.*Дубликатов 1.*Пропусков 2.*Ошибок 1/)
+    assert.match(frames.at(-1), /Processed 4.*Duplicates 1.*Skipped 2.*Failed 1/)
     assert.doesNotMatch(frames.at(-1), /NaN|Infinity/)
-    assert.match(frames.at(-1), /Готовые копии 2.0 KiB/)
+    assert.match(frames.at(-1), /Copied 2.0 KiB/)
     progress.stop()
     assert.match(frames.at(-2), /\x1b\[J/)
-    assert.match(frames.at(-1), /Записано 2.0 KiB за 00:00:00/)
+    assert.match(frames.at(-1), /Wrote 2.0 KiB in 00:00:00/)
     const length = frames.length
     t.mock.timers.tick(1000)
     assert.equal(frames.length, length)
@@ -83,14 +83,14 @@ test('archive reports both passes on physical copies and no transfer on repeat',
         },
         advance(bytes, writing) {
             const pass = transfers.at(-1)
-            assert.equal(writing, pass.label === 'Копирование')
+            assert.equal(writing, pass.label === 'Copying')
             pass.bytes += bytes
         },
         complete(record) { completed.push(record.status) }
     }
     await archive(src, dest, null, { dedup: true, progress })
     assert.deepEqual(completed, ['copied', 'duplicate'])
-    assert.deepEqual(transfers.map(pass => pass.label), ['Копирование', 'Проверка SHA-256', 'Копирование', 'Проверка SHA-256'])
+    assert.deepEqual(transfers.map(pass => pass.label), ['Copying', 'Verifying SHA-256', 'Copying', 'Verifying SHA-256'])
     for (const pass of transfers) {
         assert.equal(pass.size, data.length)
         assert.equal(pass.bytes, data.length)

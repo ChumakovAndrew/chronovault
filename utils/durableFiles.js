@@ -16,7 +16,7 @@ export async function directory(path, mode = 0o700) {
         await mkdir(path, { mode })
     } catch (error) {
         if (error.code !== 'EEXIST') throw error
-        if (!(await lstat(path)).isDirectory()) throw new Error('Небезопасный каталог ' + path)
+        if (!(await lstat(path)).isDirectory()) throw new Error('Unsafe directory ' + path)
         return path
     }
     await syncDirectory(dirname(path))

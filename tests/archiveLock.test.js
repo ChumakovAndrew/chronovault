@@ -42,7 +42,7 @@ test('competing CLI cannot start writing until the holder exits, even after SIGK
         for (const options of [[], ['-dedup']]) {
             const result = cli(src, dest, ...options)
             assert.equal(result.status, 1, result.stderr)
-            assert.match(result.stderr, /Архив уже занят/)
+            assert.match(result.stderr, /Archive is locked/)
         }
         assert.deepEqual(await readdir(dest), ['.archiver'])
         assert.deepEqual(await readdir(join(dest, '.archiver')), ['archive.lock'])
@@ -61,7 +61,7 @@ test('locks are independent and released on both error and success', async t => 
     const { src, dest } = await setup(t)
     await assert.rejects(withArchiveLock(dest, async () => {
         await withArchiveLock(src, async () => {})
-        await assert.rejects(withArchiveLock(dest, assert.fail), /Архив уже занят/)
+        await assert.rejects(withArchiveLock(dest, assert.fail), /Archive is locked/)
         throw new Error('test failure')
     }), /test failure/)
     await withArchiveLock(dest, async () => {})
@@ -79,7 +79,7 @@ test('rejects symlinks and hard links instead of locking another file', async t 
     await assert.rejects(withArchiveLock(dest, assert.fail), { code: 'ELOOP' })
     await rm(lock)
     await link(original, lock)
-    await assert.rejects(withArchiveLock(dest, assert.fail), /Небезопасный/)
+    await assert.rejects(withArchiveLock(dest, assert.fail), /Unsafe/)
     assert.equal(await readFile(original, 'utf8'), 'unchanged')
 })
 
@@ -89,6 +89,6 @@ test('CLI refuses to write without flock', async t => {
         input: 'yes\n', encoding: 'utf8', timeout: 10000, env: { ...process.env, PATH: src }
     })
     assert.equal(result.status, 1)
-    assert.match(result.stderr, /flock из util-linux/)
+    assert.match(result.stderr, /flock from util-linux/)
     assert.deepEqual(await readdir(dest), ['.archiver'])
 })

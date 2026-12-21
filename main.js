@@ -1,50 +1,60 @@
+#!/usr/bin/env node
+import pkg from './package.json' with { type: 'json' }
 import { createInterface } from 'node:readline/promises'
 import { createProgress } from './utils/progress.js'
-import { getArgs } from './helpers/args.helper.js'
+import { getArgs, help } from './helpers/args.helper.js'
 import { archive } from './utils/archive.js'
 import { closeMetadataReader } from './utils/readMetadata.js'
 
-const stop = new AbortController()
-const progress = createProgress()
-function interrupt(signal) {
-    if (stop.signal.aborted) return
-    progress?.clear()
-    process.exitCode = signal === 'SIGINT' ? 130 : 143
-    console.error('Остановка после текущей операции. Дождитесь закрытия журналов.')
-    stop.abort()
+if (process.argv.length === 3 && ['--help', '--version'].includes(process.argv[2])) {
+    console.log(process.argv[2] === '--help' ? help : pkg.version)
+} else {
+    await run()
 }
-process.on('SIGINT', interrupt)
-process.on('SIGTERM', interrupt)
 
-async function confirm({ sources, dest, omitted, dedup, free }) {
-    console.log('Источники (' + sources.length + ')')
-    for (const source of sources) console.log('  ' + source)
-    console.log('Доступно на диске назначения (байт):', String(free))
-    if (omitted) console.log('Исключено повторных и вложенных путей:', omitted)
-    if (dedup) console.log('Дубликаты будут скопированы в duplicates/')
-    const rl = createInterface({ input: process.stdin, output: process.stdout })
-    rl.on('SIGINT', () => interrupt('SIGINT'))
+async function run() {
+    const stop = new AbortController()
+    const progress = createProgress()
+    function interrupt(signal) {
+        if (stop.signal.aborted) return
+        progress?.clear()
+        process.exitCode = signal === 'SIGINT' ? 130 : 143
+        console.error('Stopping after the current operation. Wait for the journals to close.')
+        stop.abort()
+    }
+    process.on('SIGINT', interrupt)
+    process.on('SIGTERM', interrupt)
+
+    async function confirm({ sources, dest, omitted, dedup, free }) {
+        console.log('Sources (' + sources.length + ')')
+        for (const source of sources) console.log('  ' + source)
+        console.log('Free space at destination (bytes):', String(free))
+        if (omitted) console.log('Skipped duplicate and nested paths:', omitted)
+        if (dedup) console.log('Duplicates will be copied to duplicates/')
+        const rl = createInterface({ input: process.stdin, output: process.stdout })
+        rl.on('SIGINT', () => interrupt('SIGINT'))
+        try {
+            const answer = await rl.question('Copy to ' + dest + '? (yes/no) ', { signal: stop.signal })
+            return answer.trim().toLowerCase() === 'yes'
+        } finally {
+            rl.close()
+        }
+    }
+
     try {
-        const answer = await rl.question('Копировать в ' + dest + '? (yes/no) ', { signal: stop.signal })
-        return answer.trim().toLowerCase() === 'yes'
+        const { sources, dest, dedup, mounts } = await getArgs(process.argv)
+        const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal, progress })
+            .finally(() => progress?.stop())
+        if (totals) {
+            console.log(totals)
+            if (!stop.signal.aborted && totals.failed) process.exitCode = 1
+        }
+    } catch (error) {
+        if (!stop.signal.aborted || error.name !== 'AbortError') {
+            console.error(error.message)
+            process.exitCode = 1
+        }
     } finally {
-        rl.close()
+        await closeMetadataReader()
     }
-}
-
-try {
-    const { sources, dest, dedup, mounts } = await getArgs(process.argv)
-    const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal, progress })
-        .finally(() => progress?.stop())
-    if (totals) {
-        console.log(totals)
-        if (!stop.signal.aborted && totals.failed) process.exitCode = 1
-    }
-} catch (error) {
-    if (!stop.signal.aborted || error.name !== 'AbortError') {
-        console.error(error.message)
-        process.exitCode = 1
-    }
-} finally {
-    await closeMetadataReader()
 }

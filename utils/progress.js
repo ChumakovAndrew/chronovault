@@ -47,8 +47,8 @@ export function createProgress(out = process.stderr, now = () => performance.now
         const { copied, skipped, failed, duplicates = 0 } = totals
         const rows = []
         if (source) {
-            rows.push('Источник: ' + pathLabel(dirname(source), width - 10))
-            rows.push('Файл: ' + pathLabel(basename(source), width - 6))
+            rows.push('Source: ' + pathLabel(dirname(source), width - 10))
+            rows.push('File: ' + pathLabel(basename(source), width - 6))
         }
         if (size != null) {
             const percent = size ? Math.min(100, Math.floor(position * 100 / size)) : 100
@@ -56,9 +56,9 @@ export function createProgress(out = process.stderr, now = () => performance.now
             const bar = width >= 48 ? ' [' + '█'.repeat(filled) + '░'.repeat(20 - filled) + ']' : ''
             rows.push(stage + ' ' + percent + '%' + bar + '  ' + bytes(position) + ' / ' + bytes(size))
         } else rows.push(stage)
-        rows.push('Обработано ' + (copied + duplicates + skipped + failed) + '  Копий ' + copied +
-            '  Дубликатов ' + duplicates + '  Пропусков ' + skipped + '  Ошибок ' + failed)
-        rows.push(elapsed(time - started) + '  Готовые копии ' + bytes(copiedBytes) + '  Запись ' + bytes(speed) + '/с')
+        rows.push('Processed ' + (copied + duplicates + skipped + failed) + '  Copied ' + copied +
+            '  Duplicates ' + duplicates + '  Skipped ' + skipped + '  Failed ' + failed)
+        rows.push(elapsed(time - started) + '  Copied ' + bytes(copiedBytes) + '  Writing ' + bytes(speed) + '/s')
         clear()
         const visible = rows.slice(-Math.max(1, (out.rows || 24) - 1))
         out.write(visible.map(row => row.slice(0, width)).join('\n'))
@@ -87,14 +87,14 @@ export function createProgress(out = process.stderr, now = () => performance.now
         complete(record, counts) {
             totals = { ...counts }
             if (record.status === 'copied' || record.status === 'duplicate') copiedBytes += record.bytes
-            this.stage('Обход каталогов')
+            this.stage('Scanning directories')
         },
         clear,
         stop() {
             clearInterval(timer)
             timer = undefined
             clear()
-            if (started != null) out.write('Записано ' + bytes(copiedBytes) + ' за ' + elapsed(now() - started) + '\n')
+            if (started != null) out.write('Wrote ' + bytes(copiedBytes) + ' in ' + elapsed(now() - started) + '\n')
             started = undefined
         }
     }

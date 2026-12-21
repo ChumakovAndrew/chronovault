@@ -58,9 +58,9 @@ test('CLI confirmation, EXIF, conflicts, duplicate, symlink, unknown and restart
 
 test('rejects overlap and unrelated manifest, handles empty source', async t => {
     const { src, dest } = await setup(t)
-    await assert.rejects(archive(src, src), /пересекаться/)
-    await assert.rejects(archive(src, join(src, 'nested')), /пересекаться/)
-    await assert.rejects(archive(src, join(src, '..')), /пересекаться/)
+    await assert.rejects(archive(src, src), /overlap/)
+    await assert.rejects(archive(src, join(src, 'nested')), /overlap/)
+    await assert.rejects(archive(src, join(src, '..')), /overlap/)
     assert.deepEqual(await readdir(src), [])
     assert.equal((await archive(src, dest)).copied, 0)
     const manifest = join(dest, 'manifest.jsonl')
@@ -130,7 +130,7 @@ test('mixed sources preserve order, collapse nested paths and share one manifest
     const result = multiCli(args)
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stdout.split('(yes/no)').length, 2)
-    assert.match(result.stdout, /вложенных путей: 2/)
+    assert.match(result.stdout, /nested paths: 2/)
     assert.match(result.stdout, /copied: 2, skipped: 1, failed: 0/)
     assert.equal(await readFile(join(dest, 'unknown', 'same.txt'), 'utf8'), 'aaa')
     assert.equal(await readFile(join(dest, 'unknown', 'same_1.txt'), 'utf8'), 'bbb')

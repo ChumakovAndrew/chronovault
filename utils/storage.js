@@ -19,16 +19,16 @@ export function checkMounts(paths, required, mountinfo) {
     for (const point of required) {
         const path = resolve(point)
         if (path === '/' || !paths.some(item => contains(path, item))) {
-            throw new Error('Укажите точку монтирования источника или архива: ' + path)
+            throw new Error('Specify a mount point for the source or archive: ' + path)
         }
-        if (!mounted.has(path)) throw new Error('Диск не смонтирован: ' + path)
+        if (!mounted.has(path)) throw new Error('Drive is not mounted: ' + path)
     }
     for (const path of paths) {
         const base = ['/mnt', '/media', '/run/media'].find(root => contains(root, path))
         if (!base) continue
         let point = path
         while (point !== base && !mounted.has(point)) point = dirname(point)
-        if (!mounted.has(point)) throw new Error('Не найдена точка монтирования для ' + path)
+        if (!mounted.has(point)) throw new Error('No mount point found for ' + path)
     }
 }
 
@@ -36,8 +36,8 @@ export async function availableBytes(path, needed = 0n) {
     const { bavail, bsize } = await statfs(path, { bigint: true })
     const free = bavail * bsize
     if (free < needed) {
-        throw Object.assign(new Error('ENOSPC: недостаточно места в ' + path +
-            '. Доступно ' + free + ' байт, размер файла ' + needed + ' байт'), { code: 'ENOSPC' })
+        throw Object.assign(new Error('ENOSPC: insufficient space at ' + path +
+            '. Free space: ' + free + ' bytes, file size: ' + needed + ' bytes'), { code: 'ENOSPC' })
     }
     return free
 }
@@ -50,7 +50,7 @@ async function identify(path) {
 async function verify({ path, dev, ino }) {
     const current = await identify(path)
     if (current.dev !== dev || current.ino !== ino) {
-        throw Object.assign(new Error('Каталог заменён или диск отключён: ' + path), { code: 'ESTALE' })
+        throw Object.assign(new Error('Directory replaced or drive disconnected: ' + path), { code: 'ESTALE' })
     }
 }
 
@@ -86,7 +86,7 @@ export async function monitorStorage(sources, dest, mounts) {
         async bindArchive() {
             await verify(destination)
             const archive = await identify(dest)
-            if (archive.dev !== destination.dev) throw new Error('Диск назначения изменился')
+            if (archive.dev !== destination.dev) throw new Error('Destination drive changed')
             destination = archive
         },
         async check(source) {

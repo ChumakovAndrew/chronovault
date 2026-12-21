@@ -19,7 +19,7 @@ export async function resolveSources(inputs, dest) {
     for (const source of requested) {
         let path
         try {
-            if (!(await lstat(source)).isDirectory()) throw new Error('Нужен каталог источника')
+            if (!(await lstat(source)).isDirectory()) throw new Error('Source must be a directory')
             path = await realpath(source)
             await access(path, constants.R_OK | constants.X_OK)
         } catch (error) {
@@ -28,7 +28,7 @@ export async function resolveSources(inputs, dest) {
             continue
         }
         if (path === dest || path.startsWith(join(dest, sep)) || dest.startsWith(join(path, sep))) {
-            throw new Error('Каталоги не должны пересекаться: ' + path + ' и ' + dest)
+            throw new Error('Directories must not overlap: ' + path + ' and ' + dest)
         }
         roots.add(path)
     }

@@ -1,7 +1,22 @@
 import { open } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
-const usage = 'Запуск: node main.js -src /photos [-src /camera] [-sources paths.txt] -dest /archive [-dedup] [-mount /mnt/backup]'
+const usage = 'Usage: chronovault -src /photos [-src /camera] [-sources paths.txt] -dest /archive [-dedup] [-mount /mnt/backup]'
+
+export const help = `ChronoVault — organize files by date and verify copies with SHA-256.
+
+${usage}
+
+  -src DIR       Add a source directory (repeatable).
+  -sources FILE  Read source directories, one per line, relative to FILE.
+  -dest DIR      Set the archive directory.
+  -dedup         Copy duplicates to duplicates/.
+  -mount DIR     Require a mounted filesystem at DIR (repeatable).
+  --help         Show this help.
+  --version      Print the version.
+
+Provide at least one source using -src or -sources and a destination.
+Original files stay in place. Confirm with yes to start copying.`
 
 export async function getArgs(args) {
     const sources = []

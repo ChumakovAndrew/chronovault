@@ -11,5 +11,8 @@
   "license": "ISC",
   "dependencies": {
     "exiftool-vendored": "^39.6.0"
+  },
+  "bin": {
+    "chronovault": "main.js"
   }
 }

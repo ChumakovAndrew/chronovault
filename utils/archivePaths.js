@@ -30,7 +30,7 @@ async function journalIdentity(root) {
                 }
                 if (row?.archiveId == null) continue
                 if (typeof row.archiveId !== 'string' || !uuid.test(row.archiveId) || (id && row.archiveId !== id)) {
-                    throw new Error('Несогласованные идентификаторы архива')
+                    throw new Error('Mismatched archive IDs')
                 }
                 id = row.archiveId
             }
@@ -51,11 +51,11 @@ export async function archiveIdentity(root) {
         if (error.code !== 'ENOENT') throw error
     })
     if (stats) {
-        if (!stats.isFile() || stats.nlink !== 1) throw new Error('Небезопасный archive.json')
+        if (!stats.isFile() || stats.nlink !== 1) throw new Error('Unsafe archive.json')
         const existing = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
         try {
             const data = JSON.parse(await existing.readFile('utf8'))
-            if (data?.version !== 2 || typeof data.id !== 'string' || !uuid.test(data.id)) throw new Error('Некорректный archive.json')
+            if (data?.version !== 2 || typeof data.id !== 'string' || !uuid.test(data.id)) throw new Error('Invalid archive.json')
             return data.id
         } finally {
             await existing.close()
@@ -72,7 +72,7 @@ function checked(path) {
     const parts = path.split(sep)
     if (parts[0] === '.archiver' || path.includes('\0') ||
         parts.some(part => !part || part === '.' || part === '..')) {
-        throw new Error('Недопустимый путь в журнале: ' + path)
+        throw new Error('Invalid journal path: ' + path)
     }
     return path
 }
@@ -100,15 +100,15 @@ function legacyRoot(row, root) {
 // Decoded names are lookup keys only. Files are opened using scanned/generated paths.
 export function decodeRecord(root, archiveId, record) {
     if (record.archiveId != null && archiveId && record.archiveId !== archiveId) {
-        throw new Error('Журнал относится к другому архиву')
+        throw new Error('Journal belongs to another archive')
     }
     const base = record.archiveId ? root : legacyRoot(record, root)
     const row = { ...record }
     for (const key of targetFields) {
         const path = row[key]
         if (path == null) continue
-        if (isAbsolute(path) && record.archiveId) throw new Error('Ожидался относительный путь в журнале')
-        if (path.split(sep).includes('..')) throw new Error('Недопустимый путь в журнале: ' + path)
+        if (isAbsolute(path) && record.archiveId) throw new Error('Expected a relative path in the journal')
+        if (path.split(sep).includes('..')) throw new Error('Invalid journal path: ' + path)
         row[key] = join(root, checked(isAbsolute(path) ? relative(base, path) : path))
     }
     return row

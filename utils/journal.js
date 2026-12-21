@@ -12,7 +12,7 @@ async function* scan(file, name, header, state, rewrite = false) {
     function valid(line) {
         if (first) {
             first = false
-            if (!line.equals(header)) throw new Error('Чужой файл ' + name)
+            if (!line.equals(header)) throw new Error('Unrecognized file ' + name)
             return true
         }
         let row
@@ -27,7 +27,7 @@ async function* scan(file, name, header, state, rewrite = false) {
             state.invalid++
             return false
         }
-        if (row.archiveId && row.archiveId !== state.archiveId) throw new Error('Журнал относится к другому архиву')
+        if (row.archiveId && row.archiveId !== state.archiveId) throw new Error('Journal belongs to another archive')
         if (state.operationId && row.operationId === state.operationId) state.logged = true
         return true
     }
@@ -48,7 +48,7 @@ async function* scan(file, name, header, state, rewrite = false) {
         state.unterminated = true
         if (valid(tail) && rewrite) yield Buffer.concat([tail, Buffer.from('\n')])
     }
-    if (first) throw new Error('Пустой журнал ' + name)
+    if (first) throw new Error('Empty journal ' + name)
 }
 
 async function repair(root, file, name, header, state) {
@@ -61,7 +61,7 @@ async function repair(root, file, name, header, state) {
     await rename(temporary, join(root, name))
     await syncDirectory(root)
     await syncDirectory(recovery)
-    console.warn('Восстановлен ' + name + '. Повреждённых строк: ' + state.invalid + '. Резервная копия: ' + backup)
+    console.warn('Recovered ' + name + '. Corrupt lines: ' + state.invalid + '. Backup: ' + backup)
 }
 
 // Must run under the archive lock before the duplicate index reads either journal.
@@ -75,7 +75,7 @@ export async function openJournal(root, name, format, archiveId, operationId) {
         if (error.code !== 'EEXIST') throw error
     }
     const stats = await lstat(path)
-    if (!stats.isFile() || stats.nlink !== 1) throw new Error('Небезопасный журнал')
+    if (!stats.isFile() || stats.nlink !== 1) throw new Error('Unsafe journal')
     const state = { archiveId, operationId, invalid: 0, unterminated: false, logged: false }
     const input = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
     try {

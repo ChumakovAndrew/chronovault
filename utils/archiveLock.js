@@ -12,17 +12,17 @@ export async function withArchiveLock(root, run) {
     const lock = await open(path, flags, 0o600)
     try {
         const stats = await lock.stat()
-        if (!stats.isFile() || stats.nlink !== 1) throw new Error('Небезопасный файл archive.lock')
+        if (!stats.isFile() || stats.nlink !== 1) throw new Error('Unsafe file archive.lock')
 
         // fd 3 shares the parent's open file description. The lock survives flock's exit.
         const result = spawnSync('flock', ['-n', '-E', String(busy), '3'], {
             stdio: ['ignore', 'ignore', 'pipe', lock.fd],
             encoding: 'utf8'
         })
-        if (result.error?.code === 'ENOENT') throw new Error('Для блокировки архива нужен flock из util-linux')
+        if (result.error?.code === 'ENOENT') throw new Error('Archive locking requires flock from util-linux')
         if (result.error) throw result.error
-        if (result.status === busy) throw new Error('Архив уже занят другим процессом: ' + root)
-        if (result.status !== 0) throw new Error('Ошибка блокировки архива: ' + (result.stderr || result.signal))
+        if (result.status === busy) throw new Error('Archive is locked by another process: ' + root)
+        if (result.status !== 0) throw new Error('Failed to lock archive: ' + (result.stderr || result.signal))
         return await run()
     } finally {
         // Never unlink the file: competing writers must lock the same inode.

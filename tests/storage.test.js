@@ -26,10 +26,10 @@ test('mountinfo matches whole path components, escaped paths and multiple requir
     assert.deepEqual(args.mounts, ['/usb/my photos', '/mnt/disk'])
     checkMounts([...args.sources, args.dest], args.mounts, info)
     for (const path of ['/mnt/disk2', '/media/user/photos', '/run/media/me/archive']) {
-        assert.throws(() => checkMounts([path], [], info), /монтирования/)
+        assert.throws(() => checkMounts([path], [], info), /mount point/)
     }
-    assert.throws(() => checkMounts([args.dest], ['/mnt/disk/archive'], info), /не смонтирован/)
-    assert.throws(() => checkMounts([args.dest], ['/usb/my photos'], info), /источника или архива/)
+    assert.throws(() => checkMounts([args.dest], ['/mnt/disk/archive'], info), /not mounted/)
+    assert.throws(() => checkMounts([args.dest], ['/usb/my photos'], info), /source or archive/)
 })
 
 test('unmounted custom path stops CLI before confirmation or archive creation', async t => {
@@ -37,8 +37,8 @@ test('unmounted custom path stops CLI before confirmation or archive creation', 
     const result = spawnSync(process.execPath, ['main.js', '-src', src, '-dest', dest, '-mount', root],
         { encoding: 'utf8', input: 'yes\n', timeout: 15000 })
     assert.equal(result.status, 1)
-    assert.match(result.stderr, /не смонтирован/)
-    assert.doesNotMatch(result.stdout, /Копировать/)
+    assert.match(result.stderr, /not mounted/)
+    assert.doesNotMatch(result.stdout, /Copy/)
     await assert.rejects(stat(dest), { code: 'ENOENT' })
 })
 
@@ -101,7 +101,7 @@ for (const mode of ['ENOSPC', 'EIO', 'ENODEV', 'replace']) {
         for (const name of ['a', 'b', 'c']) await writeFile(join(src, name), 'payload')
         const result = run(src, dest, mode)
         assert.equal(result.status, 1, result.stderr)
-        assert.match(result.stderr, mode === 'replace' ? /диск отключён/ : new RegExp(mode))
+        assert.match(result.stderr, mode === 'replace' ? /drive disconnected/ : new RegExp(mode))
         const original = mode === 'replace' ? dest + '-old' : dest
         if (mode === 'replace') assert.deepEqual(await readdir(dest), [])
         const copies = await readdir(join(original, 'unknown'))
@@ -126,7 +126,7 @@ test('zero available bytes allows a skip but blocks a new copy before writing it
     await writeFile(join(src, 'b'), 'payload')
     const result = run(src, dest, 'low')
     assert.equal(result.status, 1)
-    assert.match(result.stderr, /ENOSPC.*7 байт/)
+    assert.match(result.stderr, /ENOSPC.*7 bytes/)
     assert.deepEqual(await readdir(join(dest, 'unknown')), ['a'])
     assert.deepEqual(await readdir(join(dest, '.archiver', 'temporary')), [])
 })

@@ -81,7 +81,7 @@ test('rejects escaping names, foreign records and linked metadata directories', 
     assert.throws(() => encodeRecord(dest, 'id', { target: join(src, 'outside') }))
     assert.throws(() => decodeRecord(dest, 'id', { target: 'unknown/file', archiveId: 'foreign' }))
     await symlink(src, join(dest, '.archiver'))
-    await assert.rejects(archiveIdentity(dest), /Небезопасный/)
+    await assert.rejects(archiveIdentity(dest), /Unsafe/)
     assert.deepEqual(await readdir(src), [])
 })
 
@@ -107,6 +107,6 @@ test('conflicting IDs do not create an archive identity', async t => {
     const { dest } = await setup(t)
     const ids = ['11111111', '22222222'].map(prefix => prefix + '-0000-4000-8000-000000000000')
     await writeFile(join(dest, 'manifest.jsonl'), ids.map(archiveId => JSON.stringify({ archiveId })).join('\n'))
-    await assert.rejects(archiveIdentity(dest), /идентификаторы/)
+    await assert.rejects(archiveIdentity(dest), /archive IDs/)
     assert.deepEqual(await readdir(join(dest, '.archiver')), [])
 })

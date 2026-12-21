@@ -22,7 +22,7 @@ export async function recoveryState(root, archiveId) {
     const stats = await inspect(path)
     let pending = null
     if (stats) {
-        if (!stats.isFile() || stats.nlink !== 1) throw new Error('Небезопасный pending.json')
+        if (!stats.isFile() || stats.nlink !== 1) throw new Error('Unsafe pending.json')
         const raw = JSON.parse(await readFile(path, 'utf8'))
         if (raw.archiveId !== archiveId || !partName.test(raw.operationId + '.part') ||
             !['duplicate', 'copied'].includes(raw.status) || !/^[0-9a-f]{64}$/.test(raw.sha256) ||
@@ -30,7 +30,7 @@ export async function recoveryState(root, archiveId) {
             typeof raw.source !== 'string' || !Number.isSafeInteger(raw.bytes) || raw.bytes < 0 ||
             !/^(?:duplicates\/)?(?:unknown|\d{4}\/\d{2})\/[^/]+$/.test(raw.target) ||
             (raw.status === 'duplicate') !== raw.target.startsWith('duplicates/')) {
-            throw new Error('Некорректный pending.json')
+            throw new Error('Invalid pending.json')
         }
         pending = decodeRecord(root, archiveId, raw)
     }
@@ -44,7 +44,7 @@ export async function recoveryState(root, archiveId) {
         await rename(join(folder, item.name), saved)
         await syncDirectory(recovery)
         await syncDirectory(folder)
-        console.warn('Незавершённая копия сохранена: ' + saved)
+        console.warn('Saved incomplete copy: ' + saved)
     }
 
     async function prepare(record) {
@@ -63,21 +63,21 @@ export async function recoveryState(root, archiveId) {
 
     async function published() {
         const parent = dirname(pending.target)
-        if (await realpath(parent) !== parent) throw new Error('Небезопасный путь восстановления')
+        if (await realpath(parent) !== parent) throw new Error('Unsafe recovery path')
         const temporary = join(folder, pending.operationId + '.part')
         const part = await inspect(temporary)
         const target = await inspect(pending.target)
         if (part && target && (part.dev !== target.dev || part.ino !== target.ino)) {
-            throw new Error('Путь восстановления уже занят: ' + pending.target)
+            throw new Error('Recovery path already exists: ' + pending.target)
         }
         const stats = target ?? part
         if (!stats) return false
         const candidate = target ? pending.target : temporary
         if (!stats.isFile() || stats.size !== pending.bytes || await checksum(candidate) !== pending.sha256) {
-            throw new Error('Не удалось подтвердить незавершённую копию: ' + candidate)
+            throw new Error('Could not verify incomplete copy: ' + candidate)
         }
         if (!target) {
-            if (part.nlink !== 1) throw new Error('Небезопасная временная копия')
+            if (part.nlink !== 1) throw new Error('Unsafe temporary copy')
             await link(temporary, pending.target)
         }
         await syncDirectory(parent)
