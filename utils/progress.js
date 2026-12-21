@@ -1,6 +1,6 @@
 import { basename, dirname } from 'node:path'
 
-function bytes(value) {
+export function bytes(value) {
     const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
     let i = 0
     while (value >= 1024 && i < units.length - 1) {

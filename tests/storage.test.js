@@ -69,6 +69,58 @@ test('mountinfo matches whole path components, escaped paths and multiple requir
     assert.throws(() => checkMounts([args.dest], ['/usb/my photos'], info), /source or archive/)
 })
 
+function inspectCli(src, dest, ...args) {
+    return spawnSync(process.execPath, ['main.js', '--inspect', '-src', src, '-dest', dest, ...args],
+        { encoding: 'utf8', input: 'yes\n', timeout: 15000 })
+}
+
+test('--inspect reports sources and the existing destination ancestor without creating an archive', async t => {
+    const { src, dest, root } = await setup(t)
+    const list = join(root, 'list')
+    await mkdir(join(root, 'my photos'))
+    await writeFile(list, 'my photos\n')
+    const result = inspectCli(src, join(dest, 'nested'), '-sources', list)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Source 1: .*src\n/)
+    assert.match(result.stdout, /Source 2: .*my photos\n/)
+    assert.match(result.stdout, /Destination: .*dest\/nested\n/)
+    assert.ok(result.stdout.includes('Measured at: ' + root + '\n'))
+    for (const label of ['Mount point', 'Filesystem', 'Device ID', 'Mount mode', 'Total', 'Used', 'Available']) {
+        assert.equal(result.stdout.split('  ' + label + ': ').length, 4)
+    }
+    assert.doesNotMatch(result.stdout, /yes\/no/)
+    await assert.rejects(stat(dest), { code: 'ENOENT' })
+})
+
+test('--inspect leaves existing files and malformed journals alone', async t => {
+    const { src, dest } = await setup(t)
+    await mkdir(dest)
+    await writeFile(join(src, 'photo'), 'original')
+    const manifest = join(dest, 'manifest.jsonl')
+    await writeFile(manifest, 'incomplete')
+    const result = inspectCli(src, dest)
+    assert.equal(result.status, 0, result.stderr)
+    assert.doesNotMatch(result.stdout, /Measured at:|yes\/no/)
+    assert.deepEqual(await readdir(dest), ['manifest.jsonl'])
+    assert.equal(await readFile(manifest, 'utf8'), 'incomplete')
+    assert.equal(await readFile(join(src, 'photo'), 'utf8'), 'original')
+})
+
+test('--inspect rejects missing sources, unmounted paths and incompatible options', async t => {
+    const { root, src, dest } = await setup(t)
+    for (const [args, error] of [
+        [['-src', join(root, 'missing')], /missing/],
+        [['-mount', root], /not mounted/],
+        [['-dedup'], /Usage/],
+        [['--inspect'], /Usage/]
+    ]) {
+        const result = inspectCli(src, dest, ...args)
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, error)
+    }
+    await assert.rejects(stat(dest), { code: 'ENOENT' })
+})
+
 test('unmounted custom path stops CLI before confirmation or archive creation', async t => {
     const { src, dest, root } = await setup(t)
     const result = spawnSync(process.execPath, ['main.js', '-src', src, '-dest', dest, '-mount', root],

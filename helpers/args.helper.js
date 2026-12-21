@@ -1,7 +1,7 @@
 import { open } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
-const usage = 'Usage: chronovault -src /photos [-src /camera] [-sources paths.txt] -dest /archive [-dedup] [-mount /mnt/backup]'
+const usage = 'Usage: chronovault -src /photos [-src /camera] [-sources paths.txt] -dest /archive [-dedup | --inspect] [-mount /mnt/backup]'
 
 export const help = `ChronoVault — organize files by date and verify copies with SHA-256.
 
@@ -12,6 +12,7 @@ ${usage}
   -dest DIR      Set the archive directory.
   -dedup         Copy duplicates to duplicates/.
   -mount DIR     Require a mounted filesystem at DIR (repeatable).
+  --inspect      Show filesystem and space information without copying or creating directories.
   --help         Show this help.
   --version      Print the version.
 
@@ -23,8 +24,13 @@ export async function getArgs(args) {
     const mounts = []
     let dest
     let dedup = false
+    let inspect = false
     for (let i = 2; i < args.length; i++) {
         const option = args[i]
+        if (option === '--inspect' && !inspect) {
+            inspect = true
+            continue
+        }
         if (option === '-dedup' && !dedup) {
             dedup = true
             continue
@@ -45,6 +51,6 @@ export async function getArgs(args) {
             }
         } else throw new Error(usage)
     }
-    if (!dest || !sources.length) throw new Error(usage)
-    return { sources, dest, dedup, mounts }
+    if (!dest || !sources.length || (inspect && dedup)) throw new Error(usage)
+    return { sources, dest, dedup, mounts, inspect }
 }

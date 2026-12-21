@@ -1,15 +1,28 @@
 #!/usr/bin/env node
 import pkg from './package.json' with { type: 'json' }
 import { createInterface } from 'node:readline/promises'
-import { createProgress } from './utils/progress.js'
+import { bytes, createProgress } from './utils/progress.js'
 import { getArgs, help } from './helpers/args.helper.js'
-import { archive } from './utils/archive.js'
+import { archive, resolveArchivePaths } from './utils/archive.js'
+import { inspectStorage } from './utils/storage.js'
 import { closeMetadataReader } from './utils/readMetadata.js'
 
 if (process.argv.length === 3 && ['--help', '--version'].includes(process.argv[2])) {
     console.log(process.argv[2] === '--help' ? help : pkg.version)
 } else {
     await run()
+}
+
+function printStorage(label, report) {
+    console.log(label + ':', report.path)
+    if (report.measuredAt !== report.path) console.log('  Measured at:', report.measuredAt)
+    console.log('  Mount point:', report.mountPoint)
+    console.log('  Filesystem:', report.filesystem)
+    console.log('  Device ID:', report.deviceId)
+    console.log('  Mount mode:', report.readOnly ? 'read-only' : 'read-write')
+    console.log('  Total:', bytes(Number(report.totalBytes)))
+    console.log('  Used:', bytes(Number(report.usedBytes)))
+    console.log('  Available:', bytes(Number(report.availableBytes)))
 }
 
 async function run() {
@@ -42,7 +55,20 @@ async function run() {
     }
 
     try {
-        const { sources, dest, dedup, mounts } = await getArgs(process.argv)
+        const { sources, dest, dedup, mounts, inspect } = await getArgs(process.argv)
+        if (inspect) {
+            const paths = await resolveArchivePaths(sources, dest)
+            if (paths.failures.length) {
+                for (const failure of paths.failures) console.error(failure.source, failure.error)
+                process.exitCode = 1
+                return
+            }
+            const report = await inspectStorage(paths.sources, paths.dest, mounts)
+            report.sources.forEach((source, i) => printStorage('Source ' + (i + 1), source))
+            if (paths.omitted) console.log('Skipped duplicate and nested paths:', paths.omitted)
+            printStorage('Destination', report.destination)
+            return
+        }
         const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal, progress })
             .finally(() => progress?.stop())
         if (totals) {

@@ -14,7 +14,7 @@ test('--help lists archive options without prompting', () => {
     const result = cli('--help')
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /Usage: chronovault/)
-    for (const option of ['-src', '-dest', '-mount', '-sources', '-dedup', '--version', '--help']) {
+    for (const option of ['-src', '-dest', '-mount', '-sources', '-dedup', '--inspect', '--version', '--help']) {
         assert.ok(result.stdout.includes(option))
     }
     assert.doesNotMatch(result.stdout, /yes\/no/)

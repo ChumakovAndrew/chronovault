@@ -105,16 +105,7 @@ async function verify({ path, dev, ino }) {
     }
 }
 
-export async function monitorStorage(sources, dest, mounts) {
-    const paths = [...sources, dest]
-    async function validateMounts() {
-        if (mounts.length || paths.some(path => /^\/(?:mnt|media|run\/media)(?:\/|$)/.test(path))) {
-            checkMounts(paths, mounts, await readFile('/proc/self/mountinfo', 'utf8'))
-        }
-    }
-    await validateMounts()
-    const roots = new Map()
-    for (const source of sources) roots.set(source, await identify(source))
+async function existingParent(dest) {
     let parent = dest
     while (parent !== '/') {
         try {
@@ -125,6 +116,35 @@ export async function monitorStorage(sources, dest, mounts) {
             parent = dirname(parent)
         }
     }
+    return parent
+}
+
+export async function inspectStorage(sources, dest, mounts) {
+    const info = await readFile('/proc/self/mountinfo', 'utf8')
+    checkMounts([...sources, dest], mounts, info)
+    const parent = await existingParent(dest)
+    if (!(await lstat(parent)).isDirectory()) throw new Error('Expected a directory: ' + parent)
+    async function describe(path, measuredAt = path) {
+        const mount = inspectMount(measuredAt, info)
+        if (!mount) throw new Error('No mount point found for ' + measuredAt)
+        return { path, measuredAt, ...mount, ...await inspectSpace(measuredAt) }
+    }
+    const reports = []
+    for (const source of sources) reports.push(await describe(source))
+    return { sources: reports, destination: await describe(dest, parent) }
+}
+
+export async function monitorStorage(sources, dest, mounts) {
+    const paths = [...sources, dest]
+    async function validateMounts() {
+        if (mounts.length || paths.some(path => /^\/(?:mnt|media|run\/media)(?:\/|$)/.test(path))) {
+            checkMounts(paths, mounts, await readFile('/proc/self/mountinfo', 'utf8'))
+        }
+    }
+    await validateMounts()
+    const roots = new Map()
+    for (const source of sources) roots.set(source, await identify(source))
+    const parent = await existingParent(dest)
     let destination = await identify(parent)
     const free = await availableBytes(parent)
     return {
