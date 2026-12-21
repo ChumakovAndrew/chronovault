@@ -7,7 +7,30 @@ import { join } from 'node:path'
 import { getArgs } from '../helpers/args.helper.js'
 import { archive } from '../utils/archive.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
-import { checkMounts, availableBytes, findMountPoint } from '../utils/storage.js'
+import { checkMounts, availableBytes, findMountPoint, inspectMount } from '../utils/storage.js'
+
+test('mount inspection respects both mount and superblock options', () => {
+    const info = [
+        '1 0 8:1 / / rw,relatime - ext4 /dev/a rw,errors=remount-ro',
+        '2 1 0:33 /photos /my\\040photos ro,nosuid shared:1 master:2 - btrfs /dev/b rw,ssd',
+        '3 1 0:45 / /net rw - nfs4 host:/photos ro,vers=4'
+    ].join('\n')
+    assert.deepEqual(inspectMount('/home', info), {
+        mountPoint: '/', deviceId: '8:1', filesystem: 'ext4', readOnly: false
+    })
+    assert.deepEqual(inspectMount('/my photos/DCIM', info), {
+        mountPoint: '/my photos', deviceId: '0:33', filesystem: 'btrfs', readOnly: true
+    })
+    assert.equal(inspectMount('/net', info).readOnly, true)
+    assert.equal(inspectMount('/', ''), undefined)
+})
+
+test('mount inspection refuses ambiguous or incomplete attributes', () => {
+    const root = '1 0 8:1 / / rw - ext4 /dev/a rw'
+    assert.throws(() => inspectMount('/', root + '\n2 1 8:2 / / ro - ext4 /dev/b rw'), /Ambiguous/)
+    assert.throws(() => inspectMount('/', '1 0 8:1 / / rw - ext4 /dev/a'), /Invalid mountinfo/)
+    assert.throws(() => inspectMount('/', '1 0 8:1 / / rw - ext4 /dev/a unknown'), /Invalid mount mode/)
+})
 
 test('finds the deepest mount by path component regardless of mountinfo order', () => {
     const info = [

@@ -13,9 +13,14 @@ function contains(root, path) {
 
 // Linux escapes whitespace and backslashes in mountinfo as octal sequences.
 function mountPoints(mountinfo) {
-    return new Set(mountinfo.trimEnd().split('\n').filter(Boolean).map(line =>
-        line.split(' ', 5)[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
-    ))
+    const mounts = new Map()
+    for (const line of mountinfo.split('\n')) {
+        if (!line) continue
+        const point = line.split(' ', 5)[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
+        // A stacked mount needs additional evidence to identify the visible layer.
+        mounts.set(point, mounts.has(point) ? null : line)
+    }
+    return mounts
 }
 
 function closestMount(path, mounted) {
@@ -30,6 +35,26 @@ function closestMount(path, mounted) {
 // The caller supplies a canonical absolute path. No filesystem access is needed.
 export function findMountPoint(path, mountinfo) {
     return closestMount(resolve(path), mountPoints(mountinfo))
+}
+
+// deviceId is the filesystem's major:minor, not a physical drive identifier.
+export function inspectMount(path, mountinfo) {
+    const mounts = mountPoints(mountinfo)
+    const mountPoint = closestMount(resolve(path), mounts)
+    if (!mountPoint) return undefined
+    const line = mounts.get(mountPoint)
+    if (!line) throw new Error('Ambiguous mount point: ' + mountPoint)
+    const fields = line.split(' ')
+    const separator = fields.indexOf('-', 6)
+    const deviceId = fields[2]
+    if (separator < 0 || !fields[separator + 3] || !/^\d+:\d+$/.test(deviceId)) {
+        throw new Error('Invalid mountinfo for ' + mountPoint)
+    }
+    const modes = [fields[5], fields[separator + 3]].map(options => options.split(',')[0])
+    if (modes.some(mode => mode !== 'ro' && mode !== 'rw')) {
+        throw new Error('Invalid mount mode for ' + mountPoint)
+    }
+    return { mountPoint, deviceId, filesystem: fields[separator + 1], readOnly: modes.includes('ro') }
 }
 
 export function checkMounts(paths, required, mountinfo) {
