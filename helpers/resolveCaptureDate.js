@@ -57,7 +57,7 @@ export function dateFromFilename(path) {
     return { source: legacy ? 'ArchiveFileName' : 'FileName', date, time, subsecond: null, offset: null }
 }
 
-export function resolveCaptureDate(tags, path) {
+function* captureDates(tags, path) {
     for (const source of candidates) {
         const value = source === 'PNG:CreationTime' ? normalizePng(tags[source]) : tags[source]
         const match = /^(\d{4})([:-])(\d{2})\2(\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d\d(?::\d\d)?)?$/.exec(value)
@@ -71,11 +71,21 @@ export function resolveCaptureDate(tags, path) {
         const explicit = zone?.length === 3 ? zone + ':00' : zone
         const offset = explicit ?? (exif ? tags[original ? 'EXIF:OffsetTimeOriginal' : 'EXIF:OffsetTimeDigitized'] : null)
         const digits = fraction ?? (exif ? tags[original ? 'EXIF:SubSecTimeOriginal' : 'EXIF:SubSecTimeDigitized'] : null)
-        return {
+        yield {
             source, date, time,
             subsecond: /^\d+$/.test(digits) ? String(digits) : null,
             offset: offset === 'Z' ? '+00:00' : validOffset(offset) ? offset : null
         }
     }
-    return path ? dateFromFilename(path) : null
+    const filename = path && dateFromFilename(path)
+    if (filename) yield filename
+}
+
+// Keep matching dates from different sources so group analysis can explain its choice.
+export function collectCaptureDates(tags, path) {
+    return [...captureDates(tags, path)]
+}
+
+export function resolveCaptureDate(tags, path) {
+    return captureDates(tags, path).next().value ?? null
 }

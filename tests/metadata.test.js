@@ -7,11 +7,37 @@ import { crc32 } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { exiftool } from 'exiftool-vendored'
 import { readMetadata, closeMetadataReader } from '../utils/readMetadata.js'
-import { resolveCaptureDate } from '../helpers/resolveCaptureDate.js'
+import { collectCaptureDates, resolveCaptureDate } from '../helpers/resolveCaptureDate.js'
 
 after(closeMetadataReader)
 
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+
+test('collects matching and conflicting evidence without changing the first capture date', () => {
+    const tags = Object.freeze({
+        'XMP:DateTimeOriginal': '2021-08-15T23:59:59Z',
+        'EXIF:DateTimeOriginal': '2021:08:15 23:59:59',
+        'EXIF:OffsetTimeOriginal': '+03:00',
+        'EXIF:SubSecTimeOriginal': '007',
+        'EXIF:CreateDate': '2022:02:29 10:00:00'
+    })
+    const path = '2022-09-04_281474976710741.jpg'
+    const dates = collectCaptureDates(tags, path)
+    assert.deepEqual(dates, [
+        { source: 'EXIF:DateTimeOriginal', date: '2021-08-15', time: '23:59:59', subsecond: '007', offset: '+03:00' },
+        { source: 'XMP:DateTimeOriginal', date: '2021-08-15', time: '23:59:59', subsecond: null, offset: '+00:00' },
+        { source: 'ArchiveFileName', date: '2022-09-04', time: null, subsecond: null, offset: null }
+    ])
+    assert.deepEqual(resolveCaptureDate(tags, path), dates[0])
+})
+
+test('collects filename-only dates and ignores invalid dates and filesystem timestamps', () => {
+    const tags = { 'File:FileModifyDate': '2026:01:01 12:00:00', 'PDF:CreateDate': 'invalid' }
+    assert.deepEqual(collectCaptureDates(tags), [])
+    assert.deepEqual(collectCaptureDates(tags, 'IMG_20230229_123456.jpg'), [])
+    const path = 'IMG_20240229_123456.jpg'
+    assert.deepEqual(collectCaptureDates(tags, path), [resolveCaptureDate(tags, path)])
+})
 
 test('invalid dates and file timestamps do not establish a capture date', () => {
     for (const value of ['2023:02:29 00:00:00', '0000:00:00 00:00:00', '2024:01:01 24:01:00']) {
@@ -58,6 +84,9 @@ test('reads a real image before and after adding EXIF without changing bytes', a
         offset: '+12:00', subsecond: '007'
     })
     assert.equal(tags['EXIF:Make'], 'Test Camera')
+    const dates = collectCaptureDates(tags, path)
+    assert.deepEqual(dates[0], capture)
+    assert.ok(dates.some(item => item.source === 'EXIF:CreateDate' && item.date === '2025-03-01'))
     assert.equal(tags['File:FileType'], 'PNG')
     assert.deepEqual(await readFile(path), before)
     await writeFile(path, '')
