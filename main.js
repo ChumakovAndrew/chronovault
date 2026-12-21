@@ -40,9 +40,12 @@ const moveAdvice = {
     local: 'Local move candidate (same mount, check each file)'
 }
 
-function printConcurrency(recommendations) {
+function printConcurrency({ cpus, memoryBytes, maxTasks, maxCopies, disks }) {
+    console.log('Available CPU parallelism:', cpus)
+    console.log('Available memory:', bytes(memoryBytes))
+    console.log('Suggested limits across all disks: tasks', maxTasks, '| copies', maxCopies)
     console.log('Suggested concurrent tasks per disk (one stage at a time):')
-    for (const { disk, metadata, hashing, copying, verification } of recommendations) {
+    for (const { disk, metadata, hashing, copying, verification } of disks) {
         console.log('  ' + (disk ?? 'Unknown storage') + ':',
             'metadata', metadata, '| hashing', hashing, '| copying', copying, '| verification', verification)
     }
