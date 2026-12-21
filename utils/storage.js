@@ -1,5 +1,6 @@
 import { lstat, readFile, statfs } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
+import { resolveBlockDevice } from './blockDevice.js'
 
 const fatalCodes = new Set(['ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'ENODEV', 'ENXIO', 'ESTALE', 'ENOTCONN'])
 
@@ -127,7 +128,8 @@ export async function inspectStorage(sources, dest, mounts) {
     async function describe(path, measuredAt = path) {
         const mount = inspectMount(measuredAt, info)
         if (!mount) throw new Error('No mount point found for ' + measuredAt)
-        return { path, measuredAt, ...mount, ...await inspectSpace(measuredAt) }
+        const blockDevice = await resolveBlockDevice(mount.deviceId)
+        return { path, measuredAt, ...mount, blockDevice, ...await inspectSpace(measuredAt) }
     }
     const reports = []
     for (const source of sources) reports.push(await describe(source))
