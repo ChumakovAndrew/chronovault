@@ -12,6 +12,7 @@ function printStorage(label, report) {
     if (report.measuredAt !== report.path) console.log('  Measured at:', report.measuredAt)
     console.log('  Mount point:', report.mountPoint)
     console.log('  Filesystem:', report.filesystem)
+    console.log('  Hard links (by filesystem type):', report.hardLinks)
     console.log('  Device ID:', report.deviceId)
     const devices = report.blockDevices.map(device => device.name)
     const disks = new Map(report.blockDevices.map(device => [device.disk, device]))
@@ -33,7 +34,7 @@ function printStorage(label, report) {
 const moveAdvice = {
     'blocked-destination': 'Unavailable (destination mounted read-only)',
     'no-hard-links': 'Unavailable (destination lacks hard links)',
-    'blocked-source': 'Copy only (source mounted read-only)',
+    'blocked-source': 'Move unavailable (source mounted read-only)',
     unknown: 'Unknown (destination capabilities unconfirmed)',
     'verified-copy': 'Copy and verify (different mounts or filesystems)',
     local: 'Local move candidate (same mount, check each file)'

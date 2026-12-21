@@ -8,8 +8,15 @@ import { getArgs } from '../helpers/args.helper.js'
 import { archive } from '../utils/archive.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
 import {
-    checkMounts, availableBytes, findMountPoint, inspectMount, inspectSpace, storageTopology, recommendMove
+    checkMounts, availableBytes, findMountPoint, inspectMount, inspectSpace, storageTopology, recommendMove,
+    hardLinkSupport
 } from '../utils/storage.js'
+
+test('hard link estimates distinguish known limitations from unverified filesystems', () => {
+    for (const fs of ['ext2', 'ext3', 'ext4', 'xfs', 'btrfs']) assert.equal(hardLinkSupport(fs), 'expected')
+    for (const fs of ['vfat', 'msdos', 'exfat']) assert.equal(hardLinkSupport(fs), 'unsupported')
+    for (const fs of ['fuseblk', 'nfs4', 'cifs']) assert.equal(hardLinkSupport(fs), 'unknown')
+})
 
 test('move advice distinguishes mount boundaries from shared hardware', () => {
     const root = { filesystem: 'ext4', mountPoint: '/', deviceId: '8:1', readOnly: false }
@@ -30,6 +37,8 @@ test('move advice respects read-only mounts and uncertain destination capabiliti
         assert.equal(recommendMove(root, { ...root, filesystem }), 'no-hard-links')
     }
     assert.equal(recommendMove(root, { ...root, filesystem: 'fuseblk' }), 'unknown')
+    assert.equal(recommendMove(ro, { ...root, filesystem: 'fuseblk' }), 'blocked-source')
+    assert.equal(recommendMove({ ...root, mountPoint: '/usb', filesystem: 'exfat' }, root), 'verified-copy')
 })
 
 test('groups shared disks across partitions and partially overlapping volumes', () => {
@@ -124,6 +133,7 @@ test('--inspect reports sources and the existing destination ancestor without cr
     assert.match(result.stdout, /Source 1: .*src\n/)
     assert.match(result.stdout, /Source 2: .*my photos\n/)
     assert.equal(result.stdout.match(/Move recommendation: (?!undefined).+/g)?.length, 2)
+    assert.equal(result.stdout.match(/Hard links \(by filesystem type\): (expected|unsupported|unknown)\n/g)?.length, 3)
     assert.match(result.stdout, /Destination: .*dest\/nested\n/)
     assert.ok(result.stdout.includes('Measured at: ' + root + '\n'))
     assert.match(result.stdout, /Shared backing disks:\n  .*Source 1, Source 2, Destination/)

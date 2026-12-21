@@ -142,12 +142,20 @@ export function storageTopology(sources, destination) {
     return { shared, unknown }
 }
 
+// A filesystem type can suggest support, but only link() can confirm it for a path.
+export function hardLinkSupport(filesystem) {
+    if (['vfat', 'msdos', 'exfat'].includes(filesystem)) return 'unsupported'
+    if (['ext2', 'ext3', 'ext4', 'xfs', 'btrfs'].includes(filesystem)) return 'expected'
+    return 'unknown'
+}
+
 // Root-level advice only. Permissions and per-file boundaries still need runtime checks.
 export function recommendMove(source, destination) {
     if (destination.readOnly) return 'blocked-destination'
-    if (['vfat', 'msdos', 'exfat'].includes(destination.filesystem)) return 'no-hard-links'
+    const support = hardLinkSupport(destination.filesystem)
+    if (support === 'unsupported') return 'no-hard-links'
     if (source.readOnly) return 'blocked-source'
-    if (!['ext2', 'ext3', 'ext4', 'xfs', 'btrfs'].includes(destination.filesystem)) return 'unknown'
+    if (support === 'unknown') return 'unknown'
     // A bind mount can share a device number but still reject cross-mount renames.
     if (source.mountPoint !== destination.mountPoint || source.deviceId !== destination.deviceId) {
         return 'verified-copy'
@@ -166,7 +174,10 @@ export async function inspectStorage(sources, dest, mounts) {
         const blockDevices = mount.filesystem === 'btrfs'
             ? await resolveBtrfsDevices(mount.mountSource)
             : [await resolveBlockDevice(mount.deviceId)].filter(Boolean)
-        return { path, measuredAt, ...mount, blockDevices: blockDevices ?? [], ...await inspectSpace(measuredAt) }
+        return {
+            path, measuredAt, ...mount, hardLinks: hardLinkSupport(mount.filesystem),
+            blockDevices: blockDevices ?? [], ...await inspectSpace(measuredAt)
+        }
     }
     const reports = []
     for (const source of sources) reports.push(await describe(source))
