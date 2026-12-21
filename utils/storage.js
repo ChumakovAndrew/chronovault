@@ -12,10 +12,53 @@ function contains(root, path) {
 }
 
 // Linux escapes whitespace and backslashes in mountinfo as octal sequences.
+function mountPoints(mountinfo) {
+    const mounts = new Map()
+    for (const line of mountinfo.split('\n')) {
+        if (!line) continue
+        const point = line.split(' ', 5)[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
+        // A stacked mount needs additional evidence to identify the visible layer.
+        mounts.set(point, mounts.has(point) ? null : line)
+    }
+    return mounts
+}
+
+function closestMount(path, mounted) {
+    let point = path
+    while (!mounted.has(point)) {
+        if (point === '/') return undefined
+        point = dirname(point)
+    }
+    return point
+}
+
+// The caller supplies a canonical absolute path. No filesystem access is needed.
+export function findMountPoint(path, mountinfo) {
+    return closestMount(resolve(path), mountPoints(mountinfo))
+}
+
+// deviceId is the filesystem's major:minor, not a physical drive identifier.
+export function inspectMount(path, mountinfo) {
+    const mounts = mountPoints(mountinfo)
+    const mountPoint = closestMount(resolve(path), mounts)
+    if (!mountPoint) return undefined
+    const line = mounts.get(mountPoint)
+    if (!line) throw new Error('Ambiguous mount point: ' + mountPoint)
+    const fields = line.split(' ')
+    const separator = fields.indexOf('-', 6)
+    const deviceId = fields[2]
+    if (separator < 0 || !fields[separator + 3] || !/^\d+:\d+$/.test(deviceId)) {
+        throw new Error('Invalid mountinfo for ' + mountPoint)
+    }
+    const modes = [fields[5], fields[separator + 3]].map(options => options.split(',')[0])
+    if (modes.some(mode => mode !== 'ro' && mode !== 'rw')) {
+        throw new Error('Invalid mount mode for ' + mountPoint)
+    }
+    return { mountPoint, deviceId, filesystem: fields[separator + 1], readOnly: modes.includes('ro') }
+}
+
 export function checkMounts(paths, required, mountinfo) {
-    const mounted = new Set(mountinfo.trimEnd().split('\n').map(line =>
-        line.split(' ', 5)[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
-    ))
+    const mounted = mountPoints(mountinfo)
     for (const point of required) {
         const path = resolve(point)
         if (path === '/' || !paths.some(item => contains(path, item))) {
@@ -26,15 +69,23 @@ export function checkMounts(paths, required, mountinfo) {
     for (const path of paths) {
         const base = ['/mnt', '/media', '/run/media'].find(root => contains(root, path))
         if (!base) continue
-        let point = path
-        while (point !== base && !mounted.has(point)) point = dirname(point)
-        if (!mounted.has(point)) throw new Error('No mount point found for ' + path)
+        const point = closestMount(path, mounted)
+        if (!point || !contains(base, point)) throw new Error('No mount point found for ' + path)
+    }
+}
+
+export async function inspectSpace(path) {
+    const { blocks, bfree, bavail, bsize } = await statfs(path, { bigint: true })
+    // Reserved blocks are free but may be unavailable to ordinary users.
+    return {
+        totalBytes: blocks * bsize,
+        usedBytes: (blocks - bfree) * bsize,
+        availableBytes: bavail * bsize
     }
 }
 
 export async function availableBytes(path, needed = 0n) {
-    const { bavail, bsize } = await statfs(path, { bigint: true })
-    const free = bavail * bsize
+    const { availableBytes: free } = await inspectSpace(path)
     if (free < needed) {
         throw Object.assign(new Error('ENOSPC: insufficient space at ' + path +
             '. Free space: ' + free + ' bytes, file size: ' + needed + ' bytes'), { code: 'ENOSPC' })
@@ -54,16 +105,7 @@ async function verify({ path, dev, ino }) {
     }
 }
 
-export async function monitorStorage(sources, dest, mounts) {
-    const paths = [...sources, dest]
-    async function validateMounts() {
-        if (mounts.length || paths.some(path => /^\/(?:mnt|media|run\/media)(?:\/|$)/.test(path))) {
-            checkMounts(paths, mounts, await readFile('/proc/self/mountinfo', 'utf8'))
-        }
-    }
-    await validateMounts()
-    const roots = new Map()
-    for (const source of sources) roots.set(source, await identify(source))
+async function existingParent(dest) {
     let parent = dest
     while (parent !== '/') {
         try {
@@ -74,6 +116,35 @@ export async function monitorStorage(sources, dest, mounts) {
             parent = dirname(parent)
         }
     }
+    return parent
+}
+
+export async function inspectStorage(sources, dest, mounts) {
+    const info = await readFile('/proc/self/mountinfo', 'utf8')
+    checkMounts([...sources, dest], mounts, info)
+    const parent = await existingParent(dest)
+    if (!(await lstat(parent)).isDirectory()) throw new Error('Expected a directory: ' + parent)
+    async function describe(path, measuredAt = path) {
+        const mount = inspectMount(measuredAt, info)
+        if (!mount) throw new Error('No mount point found for ' + measuredAt)
+        return { path, measuredAt, ...mount, ...await inspectSpace(measuredAt) }
+    }
+    const reports = []
+    for (const source of sources) reports.push(await describe(source))
+    return { sources: reports, destination: await describe(dest, parent) }
+}
+
+export async function monitorStorage(sources, dest, mounts) {
+    const paths = [...sources, dest]
+    async function validateMounts() {
+        if (mounts.length || paths.some(path => /^\/(?:mnt|media|run\/media)(?:\/|$)/.test(path))) {
+            checkMounts(paths, mounts, await readFile('/proc/self/mountinfo', 'utf8'))
+        }
+    }
+    await validateMounts()
+    const roots = new Map()
+    for (const source of sources) roots.set(source, await identify(source))
+    const parent = await existingParent(dest)
     let destination = await identify(parent)
     const free = await availableBytes(parent)
     return {

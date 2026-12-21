@@ -134,11 +134,15 @@ async function logDuplicate({ report, owners, dest, archiveId }, record) {
     owners.set(record.target, row)
 }
 
-export async function archive(src, dest, confirm, { dedup = false, signal, mounts = [], progress } = {}) {
+export async function resolveArchivePaths(src, dest) {
     if ((await inspect(resolve(dest)))?.isSymbolicLink()) throw new Error('Destination is a symbolic link')
     dest = await canonical(resolve(dest))
     const inputs = Array.isArray(src) ? src : [src]
-    const { sources, failures, omitted } = await resolveSources(inputs, dest)
+    return { dest, ...await resolveSources(inputs, dest) }
+}
+
+export async function archive(src, destination, confirm, { dedup = false, signal, mounts = [], progress } = {}) {
+    const { dest, sources, failures, omitted } = await resolveArchivePaths(src, destination)
     for (const failure of failures) console.error(failure.source, failure.error)
     if (!sources.length) throw new Error('No sources available')
     const storage = await monitorStorage(sources, dest, mounts)

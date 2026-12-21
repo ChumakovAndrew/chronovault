@@ -51,6 +51,8 @@ Archive/
 
 ## Features
 
+- **Storage inspection.** Use [`--inspect`](#check-storage-before-copying)
+  to check mount points and available space before an import.
 - **Date sorting.** ChronoVault reads embedded dates first, so `vacation.jpg`
   lands in May even without a date in its name. It then tries filenames like
   `VID_20231231_235959.mp4`. Files without a recognized date go to `unknown/`.
@@ -77,12 +79,49 @@ after `npm ci`, use `npm start --` in place of `chronovault`.
 
 ## Usage
 
-Copy a photo collection to an external drive after checking the device
-mounted at `/mnt/backup` with `findmnt --mountpoint /mnt/backup`.
+### Check storage before copying
+
+For an external drive, first confirm that the expected device is mounted
+at `/mnt/backup`. Then inspect the source and destination filesystems.
+
+```bash
+findmnt --mountpoint /mnt/backup
+chronovault --inspect -src "$HOME/Photos" -dest /mnt/backup/Archive -mount /mnt/backup
+```
+
+Inspection reads filesystem information without scanning folder contents,
+creating directories, or changing archive journals. If the archive folder
+doesn't exist yet, `Measured at` shows the nearest existing parent.
+
+Example destination report:
+
+```text
+Destination: /mnt/backup/Archive
+  Measured at: /mnt/backup
+  Mount point: /mnt/backup
+  Filesystem: ext4
+  Device ID: 8:17
+  Mount mode: read-write
+  Total: 1.8 TiB
+  Used: 620.0 GiB
+  Available: 1.1 TiB
+```
+
+`Device ID` is the Linux filesystem device number (`major:minor`).
+Different IDs can belong to partitions on the same physical drive.
+A `read-write` mount still requires write permission for your account.
+`Available` shows space available to ordinary users and excludes reserved
+blocks. Inspection does not estimate the size of the import.
+
+### Copy files
+
+Run the command without `--inspect`, review the paths, and type `yes` to start.
 
 ```bash
 chronovault -src "$HOME/Photos" -dest /mnt/backup/Archive -mount /mnt/backup
 ```
+
+### Options
 
 | Option | Purpose |
 | --- | --- |
@@ -91,6 +130,7 @@ chronovault -src "$HOME/Photos" -dest /mnt/backup/Archive -mount /mnt/backup
 | `-dest DIR` | Set the required archive folder outside all source trees. |
 | `-dedup` | Keep exact duplicates separately. |
 | `-mount DIR` | Require a specific mount point. Repeat for multiple drives. |
+| `--inspect` | Report filesystem details and space usage, then exit. Cannot be combined with `-dedup`. |
 | `--help`, `--version` | Show usage or print the version. |
 
 ## Data safety

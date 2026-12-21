@@ -7,7 +7,44 @@ import { join } from 'node:path'
 import { getArgs } from '../helpers/args.helper.js'
 import { archive } from '../utils/archive.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
-import { checkMounts, availableBytes } from '../utils/storage.js'
+import { checkMounts, availableBytes, findMountPoint, inspectMount, inspectSpace } from '../utils/storage.js'
+
+test('mount inspection respects both mount and superblock options', () => {
+    const info = [
+        '1 0 8:1 / / rw,relatime - ext4 /dev/a rw,errors=remount-ro',
+        '2 1 0:33 /photos /my\\040photos ro,nosuid shared:1 master:2 - btrfs /dev/b rw,ssd',
+        '3 1 0:45 / /net rw - nfs4 host:/photos ro,vers=4'
+    ].join('\n')
+    assert.deepEqual(inspectMount('/home', info), {
+        mountPoint: '/', deviceId: '8:1', filesystem: 'ext4', readOnly: false
+    })
+    assert.deepEqual(inspectMount('/my photos/DCIM', info), {
+        mountPoint: '/my photos', deviceId: '0:33', filesystem: 'btrfs', readOnly: true
+    })
+    assert.equal(inspectMount('/net', info).readOnly, true)
+    assert.equal(inspectMount('/', ''), undefined)
+})
+
+test('mount inspection refuses ambiguous or incomplete attributes', () => {
+    const root = '1 0 8:1 / / rw - ext4 /dev/a rw'
+    assert.throws(() => inspectMount('/', root + '\n2 1 8:2 / / ro - ext4 /dev/b rw'), /Ambiguous/)
+    assert.throws(() => inspectMount('/', '1 0 8:1 / / rw - ext4 /dev/a'), /Invalid mountinfo/)
+    assert.throws(() => inspectMount('/', '1 0 8:1 / / rw - ext4 /dev/a unknown'), /Invalid mount mode/)
+})
+
+test('finds the deepest mount by path component regardless of mountinfo order', () => {
+    const info = [
+        '3 2 8:3 / /mnt/disk/my\\040photos rw - ext4 /dev/c rw',
+        '1 0 8:1 / / rw - ext4 /dev/a rw',
+        '2 1 8:2 / /mnt/disk rw - ext4 /dev/b rw'
+    ].join('\n')
+    assert.equal(findMountPoint('/mnt/disk/my photos/DCIM', info), '/mnt/disk/my photos')
+    assert.equal(findMountPoint('/mnt/disk', info), '/mnt/disk')
+    assert.equal(findMountPoint('/mnt/disk2/archive', info), '/')
+    assert.equal(findMountPoint('/', info), '/')
+    assert.equal(findMountPoint('/mnt/disk', ''), undefined)
+    assert.throws(() => checkMounts(['/mnt/disk2/archive'], [], info), /No mount point/)
+})
 
 after(closeMetadataReader)
 
@@ -30,6 +67,58 @@ test('mountinfo matches whole path components, escaped paths and multiple requir
     }
     assert.throws(() => checkMounts([args.dest], ['/mnt/disk/archive'], info), /not mounted/)
     assert.throws(() => checkMounts([args.dest], ['/usb/my photos'], info), /source or archive/)
+})
+
+function inspectCli(src, dest, ...args) {
+    return spawnSync(process.execPath, ['main.js', '--inspect', '-src', src, '-dest', dest, ...args],
+        { encoding: 'utf8', input: 'yes\n', timeout: 15000 })
+}
+
+test('--inspect reports sources and the existing destination ancestor without creating an archive', async t => {
+    const { src, dest, root } = await setup(t)
+    const list = join(root, 'list')
+    await mkdir(join(root, 'my photos'))
+    await writeFile(list, 'my photos\n')
+    const result = inspectCli(src, join(dest, 'nested'), '-sources', list)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Source 1: .*src\n/)
+    assert.match(result.stdout, /Source 2: .*my photos\n/)
+    assert.match(result.stdout, /Destination: .*dest\/nested\n/)
+    assert.ok(result.stdout.includes('Measured at: ' + root + '\n'))
+    for (const label of ['Mount point', 'Filesystem', 'Device ID', 'Mount mode', 'Total', 'Used', 'Available']) {
+        assert.equal(result.stdout.split('  ' + label + ': ').length, 4)
+    }
+    assert.doesNotMatch(result.stdout, /yes\/no/)
+    await assert.rejects(stat(dest), { code: 'ENOENT' })
+})
+
+test('--inspect leaves existing files and malformed journals alone', async t => {
+    const { src, dest } = await setup(t)
+    await mkdir(dest)
+    await writeFile(join(src, 'photo'), 'original')
+    const manifest = join(dest, 'manifest.jsonl')
+    await writeFile(manifest, 'incomplete')
+    const result = inspectCli(src, dest)
+    assert.equal(result.status, 0, result.stderr)
+    assert.doesNotMatch(result.stdout, /Measured at:|yes\/no/)
+    assert.deepEqual(await readdir(dest), ['manifest.jsonl'])
+    assert.equal(await readFile(manifest, 'utf8'), 'incomplete')
+    assert.equal(await readFile(join(src, 'photo'), 'utf8'), 'original')
+})
+
+test('--inspect rejects missing sources, unmounted paths and incompatible options', async t => {
+    const { root, src, dest } = await setup(t)
+    for (const [args, error] of [
+        [['-src', join(root, 'missing')], /missing/],
+        [['-mount', root], /not mounted/],
+        [['-dedup'], /Usage/],
+        [['--inspect'], /Usage/]
+    ]) {
+        const result = inspectCli(src, dest, ...args)
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, error)
+    }
+    await assert.rejects(stat(dest), { code: 'ENOENT' })
 })
 
 test('unmounted custom path stops CLI before confirmation or archive creation', async t => {
@@ -59,7 +148,30 @@ for (const role of ['src', 'dest']) {
 
 test('checks bytes available to the current user with bigint precision', async t => {
     const { root } = await setup(t)
+    const space = await inspectSpace(root)
+    assert.equal(typeof space.totalBytes, 'bigint')
+    assert.equal(typeof space.usedBytes, 'bigint')
+    assert.equal(typeof space.availableBytes, 'bigint')
     await assert.rejects(availableBytes(root, 2n ** 80n), { code: 'ENOSPC' })
+})
+
+test('reserved blocks are neither used nor available for copying', () => {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import fs from 'node:fs/promises'
+        import { syncBuiltinESMExports } from 'node:module'
+        import assert from 'node:assert/strict'
+        import { inspectSpace, availableBytes } from './utils/storage.js'
+        fs.statfs = async () => ({ blocks: 2n ** 54n + 1n, bfree: 3n, bavail: 1n, bsize: 4096n })
+        syncBuiltinESMExports()
+        assert.deepEqual(await inspectSpace('/'), {
+            totalBytes: (2n ** 54n + 1n) * 4096n,
+            usedBytes: (2n ** 54n - 2n) * 4096n,
+            availableBytes: 4096n
+        })
+        assert.equal(await availableBytes('/', 4096n), 4096n)
+        await assert.rejects(availableBytes('/', 4097n), { code: 'ENOSPC' })
+    `], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
 })
 
 // Fault injection is isolated to the CLI child. No real volume is filled or unmounted.
@@ -86,7 +198,7 @@ function run(src, dest, mode) {
             return write.call(this, data, ...args)
         }
         if (mode === 'low') {
-            fs.statfs = async () => ({ bavail: 0n, bsize: 4096n })
+            fs.statfs = async () => ({ blocks: 100n, bfree: 0n, bavail: 0n, bsize: 4096n })
             syncBuiltinESMExports()
         }
         await import('./main.js')
