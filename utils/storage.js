@@ -1,6 +1,7 @@
 import { lstat, readFile, statfs } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { resolveBlockDevice, resolveBtrfsDevices } from './blockDevice.js'
+import { recommendConcurrency } from './concurrency.js'
 
 const fatalCodes = new Set(['ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'ENODEV', 'ENXIO', 'ESTALE', 'ENOTCONN'])
 
@@ -142,6 +143,53 @@ export function storageTopology(sources, destination) {
     return { shared, unknown }
 }
 
+// A filesystem type can suggest support, but only link() can confirm it for a path.
+export function hardLinkSupport(filesystem) {
+    if (['vfat', 'msdos', 'exfat'].includes(filesystem)) return 'unsupported'
+    if (['ext2', 'ext3', 'ext4', 'xfs', 'btrfs'].includes(filesystem)) return 'expected'
+    return 'unknown'
+}
+
+// Root-level advice only. Permissions and per-file boundaries still need runtime checks.
+export function recommendMove(source, destination) {
+    if (destination.readOnly) return 'blocked-destination'
+    const support = hardLinkSupport(destination.filesystem)
+    if (support === 'unsupported') return 'no-hard-links'
+    if (source.readOnly) return 'blocked-source'
+    if (support === 'unknown') return 'unknown'
+    // A bind mount can share a device number but still reject cross-mount renames.
+    if (source.mountPoint !== destination.mountPoint || source.deviceId !== destination.deviceId) {
+        return 'verified-copy'
+    }
+    return 'local'
+}
+
+// Per-source limits share the global budget. Verification reads the destination.
+export function buildStoragePlan(sources, destination, resources) {
+    const concurrency = recommendConcurrency(sources, destination, resources)
+    const disks = new Map(concurrency.disks.map(limit => [limit.disk, limit]))
+    function limitsFor(root) {
+        if (!root.blockDevices.length) return [disks.get(null)]
+        return root.blockDevices.map(device => disks.get(device.disk))
+    }
+    const targets = limitsFor(destination)
+    const verification = Math.min(...targets.map(limit => limit.verification))
+    const support = hardLinkSupport(destination.filesystem)
+    const blocked = destination.readOnly || support === 'unsupported'
+    const planned = sources.map(source => {
+        const readers = limitsFor(source)
+        const copyLimit = Math.min(...readers.map(limit => limit.copying))
+        const limits = {
+            metadata: Math.min(...readers.map(limit => limit.metadata)),
+            hashing: Math.min(...readers.map(limit => limit.hashing)),
+            copying: blocked ? 0 : support === 'unknown' ? null : copyLimit,
+            verification
+        }
+        return { ...source, move: recommendMove(source, destination), limits }
+    })
+    return { sources: planned, destination, topology: storageTopology(sources, destination), concurrency }
+}
+
 export async function inspectStorage(sources, dest, mounts) {
     const info = await readFile('/proc/self/mountinfo', 'utf8')
     checkMounts([...sources, dest], mounts, info)
@@ -153,31 +201,41 @@ export async function inspectStorage(sources, dest, mounts) {
         const blockDevices = mount.filesystem === 'btrfs'
             ? await resolveBtrfsDevices(mount.mountSource)
             : [await resolveBlockDevice(mount.deviceId)].filter(Boolean)
-        return { path, measuredAt, ...mount, blockDevices: blockDevices ?? [], ...await inspectSpace(measuredAt) }
+        return {
+            path, measuredAt, ...mount, hardLinks: hardLinkSupport(mount.filesystem),
+            blockDevices: blockDevices ?? [], ...await inspectSpace(measuredAt)
+        }
     }
     const reports = []
     for (const source of sources) reports.push(await describe(source))
     const destination = await describe(dest, parent)
-    return { sources: reports, destination, topology: storageTopology(reports, destination) }
+    return buildStoragePlan(reports, destination)
+}
+
+function checkDestination(mount) {
+    if (mount.readOnly) throw new Error('Destination mounted read-only: ' + mount.mountPoint)
+    if (hardLinkSupport(mount.filesystem) === 'unsupported') {
+        throw new Error('Destination requires hard links, unsupported by ' + mount.filesystem)
+    }
 }
 
 export async function monitorStorage(sources, dest, mounts) {
-    const paths = [...sources, dest]
-    async function validateMounts() {
-        if (mounts.length || paths.some(path => /^\/(?:mnt|media|run\/media)(?:\/|$)/.test(path))) {
-            checkMounts(paths, mounts, await readFile('/proc/self/mountinfo', 'utf8'))
-        }
-    }
-    await validateMounts()
+    const plan = await inspectStorage(sources, dest, mounts)
+    checkDestination(plan.destination)
     const roots = new Map()
     for (const source of sources) roots.set(source, await identify(source))
-    const parent = await existingParent(dest)
+    const parent = plan.destination.measuredAt
     let destination = await identify(parent)
-    const free = await availableBytes(parent)
     return {
-        free,
+        plan,
+        free: plan.destination.availableBytes,
         async beforeCreate() {
-            await validateMounts()
+            const info = await readFile('/proc/self/mountinfo', 'utf8')
+            checkMounts([...sources, dest], mounts, info)
+            const current = inspectMount(dest, info)
+            if (!current || current.deviceId !== plan.destination.deviceId ||
+                current.mountPoint !== plan.destination.mountPoint) throw new Error('Destination mount changed')
+            checkDestination(current)
             await verify(destination)
             for (const root of roots.values()) await verify(root)
         },

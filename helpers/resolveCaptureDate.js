@@ -8,6 +8,42 @@ const candidates = [
     'PDF:CreateDate', 'XML:CreateDate'
 ]
 
+// Lower ranks win. Reuse the existing metadata order for group analysis.
+const metadataRank = new Map(candidates.map((source, index) => [source, index]))
+
+export function dateRank({ source, time }) {
+    if (metadataRank.has(source)) return metadataRank.get(source)
+    if (source === 'FileName' && time) return candidates.length
+    if (source === 'FileName' || source === 'ArchiveFileName') return candidates.length + 1
+    if (source === 'UnixFileName') return candidates.length + 2
+    return null
+}
+
+// Keep all ties, including conflicting days, for the group resolver.
+export function rankCaptureDates(dates) {
+    const preferred = []
+    let best = Infinity
+    let firstDay
+    let disagreement = false
+    for (const date of dates) {
+        const rank = dateRank(date)
+        if (rank === null) continue
+        firstDay ??= date.date
+        if (date.date !== firstDay) disagreement = true
+        if (rank > best) continue
+        if (rank < best) {
+            preferred.length = 0
+            best = rank
+        }
+        preferred.push(date)
+    }
+    return { preferred, disagreement }
+}
+
+export function preferredCaptureDates(dates) {
+    return rankCaptureDates(dates).preferred
+}
+
 function validOffset(value) {
     return /^[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)$/.test(value)
 }
@@ -57,7 +93,7 @@ export function dateFromFilename(path) {
     return { source: legacy ? 'ArchiveFileName' : 'FileName', date, time, subsecond: null, offset: null }
 }
 
-export function resolveCaptureDate(tags, path) {
+function* captureDates(tags, path) {
     for (const source of candidates) {
         const value = source === 'PNG:CreationTime' ? normalizePng(tags[source]) : tags[source]
         const match = /^(\d{4})([:-])(\d{2})\2(\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d\d(?::\d\d)?)?$/.exec(value)
@@ -71,11 +107,21 @@ export function resolveCaptureDate(tags, path) {
         const explicit = zone?.length === 3 ? zone + ':00' : zone
         const offset = explicit ?? (exif ? tags[original ? 'EXIF:OffsetTimeOriginal' : 'EXIF:OffsetTimeDigitized'] : null)
         const digits = fraction ?? (exif ? tags[original ? 'EXIF:SubSecTimeOriginal' : 'EXIF:SubSecTimeDigitized'] : null)
-        return {
+        yield {
             source, date, time,
             subsecond: /^\d+$/.test(digits) ? String(digits) : null,
             offset: offset === 'Z' ? '+00:00' : validOffset(offset) ? offset : null
         }
     }
-    return path ? dateFromFilename(path) : null
+    const filename = path && dateFromFilename(path)
+    if (filename) yield filename
+}
+
+// Keep matching dates from different sources so group analysis can explain its choice.
+export function collectCaptureDates(tags, path) {
+    return [...captureDates(tags, path)]
+}
+
+export function resolveCaptureDate(tags, path) {
+    return captureDates(tags, path).next().value ?? null
 }

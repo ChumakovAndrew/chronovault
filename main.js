@@ -7,17 +7,12 @@ import { archive, resolveArchivePaths } from './utils/archive.js'
 import { inspectStorage } from './utils/storage.js'
 import { closeMetadataReader } from './utils/readMetadata.js'
 
-if (process.argv.length === 3 && ['--help', '--version'].includes(process.argv[2])) {
-    console.log(process.argv[2] === '--help' ? help : pkg.version)
-} else {
-    await run()
-}
-
 function printStorage(label, report) {
     console.log(label + ':', report.path)
     if (report.measuredAt !== report.path) console.log('  Measured at:', report.measuredAt)
     console.log('  Mount point:', report.mountPoint)
     console.log('  Filesystem:', report.filesystem)
+    console.log('  Hard links (by filesystem type):', report.hardLinks)
     console.log('  Device ID:', report.deviceId)
     const devices = report.blockDevices.map(device => device.name)
     const disks = new Map(report.blockDevices.map(device => [device.disk, device]))
@@ -34,6 +29,38 @@ function printStorage(label, report) {
     console.log('  Total:', bytes(Number(report.totalBytes)))
     console.log('  Used:', bytes(Number(report.usedBytes)))
     console.log('  Available:', bytes(Number(report.availableBytes)))
+}
+
+const moveAdvice = {
+    'blocked-destination': 'Unavailable (destination mounted read-only)',
+    'no-hard-links': 'Unavailable (destination lacks hard links)',
+    'blocked-source': 'Move unavailable (source mounted read-only)',
+    unknown: 'Unknown (destination capabilities unconfirmed)',
+    'verified-copy': 'Copy and verify (different mounts or filesystems)',
+    local: 'Local move candidate (same mount, check each file)'
+}
+
+function printStageLimits(label, { metadata, hashing, copying, verification }) {
+    console.log('  ' + label + ':', 'metadata', metadata, '| hashing', hashing,
+        '| copying', copying ?? 'unknown', '| verification', verification)
+}
+
+function printConcurrency({ cpus, memoryBytes, maxTasks, maxCopies, disks }) {
+    console.log('Available CPU parallelism:', cpus)
+    console.log('Available memory:', bytes(memoryBytes))
+    console.log('Suggested limits across all disks: tasks', maxTasks, '| copies', maxCopies)
+    console.log('Suggested concurrent tasks per disk (one stage at a time):')
+    for (const limits of disks) printStageLimits(limits.disk ?? 'Unknown storage', limits)
+}
+
+function printStoragePlan({ sources, concurrency }) {
+    console.log('Storage plan (recommendations only):')
+    sources.forEach(({ move, limits }, i) => {
+        printStageLimits('Source ' + (i + 1), limits)
+        console.log('    Move recommendation:', moveAdvice[move])
+    })
+    console.log('Hardware limits before destination checks:')
+    printConcurrency(concurrency)
 }
 
 function printTopology({ sources, destination, topology }) {
@@ -64,10 +91,16 @@ async function run() {
     process.on('SIGINT', interrupt)
     process.on('SIGTERM', interrupt)
 
-    async function confirm({ sources, dest, omitted, dedup, free }) {
+    async function confirm({ sources, dest, omitted, dedup, free, plan }) {
         console.log('Sources (' + sources.length + ')')
-        for (const source of sources) console.log('  ' + source)
+        plan.sources.forEach((source, i) => console.log('  Source ' + (i + 1) + ':', source.path))
+        console.log('Destination filesystem:', plan.destination.filesystem, 'at', plan.destination.mountPoint)
         console.log('Free space at destination (bytes):', String(free))
+        if (plan.destination.hardLinks === 'unknown') {
+            console.log('Warning: Hard link support is unconfirmed. Copying may fail.')
+        }
+        printTopology(plan)
+        console.log('Import mode: sequential copy with SHA-256 verification. Originals stay in place.')
         if (omitted) console.log('Skipped duplicate and nested paths:', omitted)
         if (dedup) console.log('Duplicates will be copied to duplicates/')
         const rl = createInterface({ input: process.stdin, output: process.stdout })
@@ -94,6 +127,7 @@ async function run() {
             if (paths.omitted) console.log('Skipped duplicate and nested paths:', paths.omitted)
             printStorage('Destination', report.destination)
             printTopology(report)
+            printStoragePlan(report)
             return
         }
         const totals = await archive(sources, dest, confirm, { dedup, mounts, signal: stop.signal, progress })
@@ -110,4 +144,10 @@ async function run() {
     } finally {
         await closeMetadataReader()
     }
+}
+
+if (process.argv.length === 3 && ['--help', '--version'].includes(process.argv[2])) {
+    console.log(process.argv[2] === '--help' ? help : pkg.version)
+} else {
+    await run()
 }

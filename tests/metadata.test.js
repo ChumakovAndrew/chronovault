@@ -1,17 +1,142 @@
 import { copyFileSafe } from '../utils/copyFileSafe.js'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { exiftool } from 'exiftool-vendored'
 import { readMetadata, closeMetadataReader } from '../utils/readMetadata.js'
-import { resolveCaptureDate } from '../helpers/resolveCaptureDate.js'
+import { collectCaptureDates, preferredCaptureDates, resolveCaptureDate } from '../helpers/resolveCaptureDate.js'
+import { describeGroupDate } from '../helpers/resolveGroupDate.js'
+import { checksum } from '../utils/checksum.js'
 
 after(closeMetadataReader)
 
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+
+async function analyzeCopies(paths, expectedHash) {
+    const members = []
+    for (const path of paths) {
+        assert.equal(await checksum(path), expectedHash)
+        const { tags } = await readMetadata(path)
+        members.push({ path, dates: collectCaptureDates(tags, path) })
+    }
+    const record = describeGroupDate(members)
+    for (const path of paths) assert.equal(await checksum(path), expectedHash)
+    return record
+}
+
+test('real PNG copies gain a date from a later filename and retain conflicting evidence', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'group-date-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const a = join(dir, 'vacation.png')
+    const b = join(dir, '2022-09-04_281474976710741.png')
+    const c = join(dir, 'another_photo.png')
+    await writeFile(a, pixel)
+    const hash = await checksum(a)
+    assert.deepEqual(await analyzeCopies([a], hash), { status: 'unknown', date: null, evidence: [] })
+    await copyFile(a, b)
+    await copyFile(a, c)
+    const expected = {
+        status: 'resolved', date: '2022-09-04',
+        evidence: [{ path: b, source: 'ArchiveFileName', priority: 14, date: '2022-09-04',
+            time: null, offset: null, subsecond: null }]
+    }
+    for (const paths of [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]) {
+        assert.deepEqual(await analyzeCopies(paths, hash), expected)
+    }
+    const d = join(dir, '2023-05-12_456.png')
+    await copyFile(a, d)
+    const conflict = await analyzeCopies([a, b, c, d], hash)
+    assert.equal(conflict.status, 'conflict')
+    assert.equal(conflict.date, null)
+    assert.deepEqual(conflict.evidence.map(item => item.path), [b, d])
+})
+
+test('EXIF on identical PNG copies wins over the filename and preserves camera wall time', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'group-exif-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const a = join(dir, 'camera.png')
+    const b = join(dir, 'IMG_20220904_123456.png')
+    await writeFile(a, pixel)
+    await exiftool.write(a, {
+        DateTimeOriginal: '2021:08:15 00:01:00', OffsetTimeOriginal: '+03:00', SubSecTimeOriginal: '007'
+    }, ['-overwrite_original'])
+    const hash = await checksum(a)
+    await copyFile(a, b)
+    const record = await analyzeCopies([a, b], hash)
+    assert.equal(record.status, 'resolved-by-priority')
+    assert.equal(record.date, '2021-08-15')
+    const originals = record.evidence.filter(item => item.source === 'EXIF:DateTimeOriginal')
+    assert.deepEqual(originals.map(item => item.path).sort(), [a, b].sort())
+    for (const item of originals) {
+        assert.equal(item.time, '00:01:00')
+        assert.equal(item.offset, '+03:00')
+        assert.equal(item.subsecond, '007')
+    }
+    assert.ok(record.evidence.some(item => item.path === b && item.source === 'FileName' && item.date === '2022-09-04'))
+    assert.deepEqual(await analyzeCopies([b, a], hash), record)
+})
+
+test('collects matching and conflicting evidence without changing the first capture date', () => {
+    const tags = Object.freeze({
+        'XMP:DateTimeOriginal': '2021-08-15T23:59:59Z',
+        'EXIF:DateTimeOriginal': '2021:08:15 23:59:59',
+        'EXIF:OffsetTimeOriginal': '+03:00',
+        'EXIF:SubSecTimeOriginal': '007',
+        'EXIF:CreateDate': '2022:02:29 10:00:00'
+    })
+    const path = '2022-09-04_281474976710741.jpg'
+    const dates = collectCaptureDates(tags, path)
+    assert.deepEqual(dates, [
+        { source: 'EXIF:DateTimeOriginal', date: '2021-08-15', time: '23:59:59', subsecond: '007', offset: '+03:00' },
+        { source: 'XMP:DateTimeOriginal', date: '2021-08-15', time: '23:59:59', subsecond: null, offset: '+00:00' },
+        { source: 'ArchiveFileName', date: '2022-09-04', time: null, subsecond: null, offset: null }
+    ])
+    assert.deepEqual(resolveCaptureDate(tags, path), dates[0])
+})
+
+test('collects filename-only dates and ignores invalid dates and filesystem timestamps', () => {
+    const tags = { 'File:FileModifyDate': '2026:01:01 12:00:00', 'PDF:CreateDate': 'invalid' }
+    assert.deepEqual(collectCaptureDates(tags), [])
+    assert.deepEqual(collectCaptureDates(tags, 'IMG_20230229_123456.jpg'), [])
+    const path = 'IMG_20240229_123456.jpg'
+    assert.deepEqual(collectCaptureDates(tags, path), [resolveCaptureDate(tags, path)])
+})
+
+test('preferred dates follow the existing metadata order regardless of input order', () => {
+    const dates = collectCaptureDates({
+        'EXIF:DateTimeOriginal': '2020:01:01 10:00:00',
+        'XMP:DateTimeOriginal': '2021:01:01 10:00:00',
+        'QuickTime:CreationDate': '2022:01:01 10:00:00',
+        'PDF:CreateDate': '2023:01:01 10:00:00'
+    }, 'IMG_20240101_100000.jpg')
+    assert.equal(dates.length, 5)
+    for (let i = 0; i < dates.length; i++) {
+        const remaining = Object.freeze(dates.slice(i).reverse())
+        assert.deepEqual(preferredCaptureDates(remaining), [dates[i]])
+    }
+})
+
+test('filename precision breaks ties but repeated names cannot outvote stronger evidence', () => {
+    const [full] = collectCaptureDates({}, 'IMG_20240101_000000.jpg')
+    const [archive] = collectCaptureDates({}, '2022-09-04_281474976710741.jpg')
+    const [chat] = collectCaptureDates({}, 'IMG-20231001-WA1234.jpg')
+    const [unix] = collectCaptureDates({}, '1662298522.jpg')
+    assert.deepEqual(preferredCaptureDates([archive, archive, full, chat, unix]), [full])
+    assert.deepEqual(preferredCaptureDates([unix, chat, archive]), [chat, archive])
+    assert.deepEqual(preferredCaptureDates([archive, chat, archive]), [archive, chat, archive])
+    assert.deepEqual(preferredCaptureDates([unix]), [unix])
+})
+
+test('unknown sources and filesystem timestamps cannot establish a preferred date', () => {
+    assert.deepEqual(preferredCaptureDates([]), [])
+    assert.deepEqual(preferredCaptureDates([
+        { source: 'File:FileModifyDate', date: '2023-01-01' },
+        { source: 'Other', date: '2024-01-01' }
+    ]), [])
+})
 
 test('invalid dates and file timestamps do not establish a capture date', () => {
     for (const value of ['2023:02:29 00:00:00', '0000:00:00 00:00:00', '2024:01:01 24:01:00']) {
@@ -58,6 +183,9 @@ test('reads a real image before and after adding EXIF without changing bytes', a
         offset: '+12:00', subsecond: '007'
     })
     assert.equal(tags['EXIF:Make'], 'Test Camera')
+    const dates = collectCaptureDates(tags, path)
+    assert.deepEqual(dates[0], capture)
+    assert.ok(dates.some(item => item.source === 'EXIF:CreateDate' && item.date === '2025-03-01'))
     assert.equal(tags['File:FileType'], 'PNG')
     assert.deepEqual(await readFile(path), before)
     await writeFile(path, '')
