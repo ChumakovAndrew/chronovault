@@ -1,11 +1,8 @@
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { decodeRecord } from './archivePaths.js'
-import { checksum } from './checksum.js'
-
-const reserved = new Set(['.archiver', 'duplicates', 'duplicates.jsonl', 'manifest.jsonl'])
-const temporary = /^\.[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.part$/i
+import { decodeRecord, isArchiveEntry } from './archivePaths.js'
+import { checksum, unchanged } from './checksum.js'
 
 async function inspect(path) {
     try {
@@ -13,11 +10,6 @@ async function inspect(path) {
     } catch (error) {
         if (error.code !== 'ENOENT') throw error
     }
-}
-
-function unchanged(a, b) {
-    return b?.isFile() && a.dev === b.dev && a.ino === b.ino &&
-        a.size === b.size && a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs
 }
 
 // Only use the manifest to prioritize candidates. Never open a path supplied by a record.
@@ -59,10 +51,10 @@ export async function createDuplicateIndex(destination, archiveId) {
 
     async function scan(folder) {
         for (const item of await readdir(folder, { withFileTypes: true })) {
-            if (folder === root && reserved.has(item.name)) continue
+            if (!isArchiveEntry(item, folder === root)) continue
             const target = join(folder, item.name)
             if (item.isDirectory()) await scan(target)
-            else if (item.isFile() && !temporary.test(item.name)) {
+            else if (item.isFile()) {
                 const stats = await inspect(target)
                 if (stats?.isFile()) files.set(target, { target, size: stats.size })
             }

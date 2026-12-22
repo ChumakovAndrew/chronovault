@@ -1,7 +1,7 @@
 import { copyFileSafe } from '../utils/copyFileSafe.js'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { tmpdir } from 'node:os'
@@ -10,10 +10,87 @@ import { readMetadata, closeMetadataReader } from '../utils/readMetadata.js'
 import { collectCaptureDates, preferredCaptureDates, resolveCaptureDate } from '../helpers/resolveCaptureDate.js'
 import { describeGroupDate } from '../helpers/resolveGroupDate.js'
 import { checksum } from '../utils/checksum.js'
+import { analyzeInventory } from '../utils/inventory.js'
+import { resolveArchivePaths } from '../utils/archive.js'
 
 after(closeMetadataReader)
 
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+
+const options = { check: async () => {} }
+
+async function collection(t) {
+    const dir = await mkdtemp(join(tmpdir(), 'collection-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const sources = [join(dir, 'phone'), join(dir, 'backup')]
+    for (const source of sources) await mkdir(source)
+    return resolveArchivePaths(sources, join(dir, 'archive'))
+}
+
+test('inventory shares a later filename date with archived copies and reports conflicting names', async t => {
+    const roots = await collection(t)
+    const source = join(roots.sources[0], 'vacation.png')
+    const dated = join(roots.sources[1], '2022-09-04_123.png')
+    const archived = join(roots.dest, 'unknown', 'photo.png')
+    await mkdir(join(roots.dest, 'unknown'), { recursive: true })
+    await writeFile(source, pixel)
+    await copyFile(source, dated)
+    await copyFile(source, archived)
+    const reader = t.mock.method(exiftool, 'readRaw')
+    const { groups, failures } = await analyzeInventory(roots, options)
+    assert.deepEqual(failures, [])
+    assert.equal(groups.length, 1)
+    assert.equal(reader.mock.callCount(), 1)
+    assert.deepEqual(groups[0].capture, { status: 'resolved', date: '2022-09-04' })
+    assert.deepEqual(groups[0].members.map(file => file.path), [source, dated, archived])
+    assert.deepEqual(describeGroupDate(groups[0].members).evidence.map(item => item.path), [dated])
+    await mkdir(join(roots.dest, 'duplicates'))
+    await copyFile(source, join(roots.dest, 'duplicates', '2023-01-01_456.png'))
+    const repeated = await analyzeInventory(roots, options)
+    assert.deepEqual(repeated.groups[0].capture, { status: 'conflict', date: null })
+    assert.equal(reader.mock.callCount(), 2)
+    assert.deepEqual(await readFile(archived), pixel)
+})
+
+test('inventory preserves EXIF priority and keeps an unrelated singleton undated', async t => {
+    const roots = await collection(t)
+    const camera = join(roots.sources[0], 'camera.png')
+    await writeFile(camera, pixel)
+    await exiftool.write(camera, { DateTimeOriginal: '2021:08:15 00:01:00' }, ['-overwrite_original'])
+    await copyFile(camera, join(roots.sources[1], 'IMG_20220904_123456.png'))
+    await writeFile(join(roots.sources[1], 'other.png'), pixel)
+    const { groups } = await analyzeInventory(roots, options)
+    assert.equal(groups.length, 2)
+    assert.deepEqual(groups[0].capture, { status: 'resolved-by-priority', date: '2021-08-15' })
+    assert.deepEqual(groups[1].capture, { status: 'unknown', date: null })
+    assert.equal(groups[1].sha256, null)
+})
+
+test('metadata failures preserve filename evidence and are not reused for another copy', async t => {
+    const roots = await collection(t)
+    for (const root of roots.sources) await writeFile(join(root, '2022-09-04_123.png'), pixel)
+    t.mock.method(exiftool, 'readRaw', async () => { throw new Error('Unreadable tags') }, { times: 1 })
+    const { groups, failures } = await analyzeInventory(roots, options)
+    assert.deepEqual(failures, [])
+    assert.deepEqual(groups[0].capture, { status: 'resolved', date: '2022-09-04' })
+    assert.deepEqual(groups[0].members.map(file => file.warning), ['Unreadable tags', undefined])
+})
+
+test('a changed source cannot supply a date or cached tags to the remaining copy', async t => {
+    const roots = await collection(t)
+    const dated = join(roots.sources[0], '2022-09-04_123.png')
+    const other = join(roots.sources[1], 'other.png')
+    await writeFile(dated, pixel)
+    await copyFile(dated, other)
+    t.mock.method(exiftool, 'readRaw', async () => {
+        await writeFile(dated, 'changed')
+        return { 'EXIF:DateTimeOriginal': '2021:08:15 00:01:00' }
+    }, { times: 1 })
+    const { groups, failures } = await analyzeInventory(roots, options)
+    assert.deepEqual(failures.map(row => row.source), [dated])
+    assert.deepEqual(groups[0].members.map(file => file.path), [other])
+    assert.deepEqual(groups[0].capture, { status: 'unknown', date: null })
+})
 
 async function analyzeCopies(paths, expectedHash) {
     const members = []

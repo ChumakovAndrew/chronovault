@@ -5,7 +5,9 @@ import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { exiftool } from 'exiftool-vendored'
-import { archive } from '../utils/archive.js'
+import { archive, resolveArchivePaths } from '../utils/archive.js'
+import { analyzeInventory } from '../utils/inventory.js'
+import { monitorStorage } from '../utils/storage.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
 
 after(closeMetadataReader)
@@ -165,6 +167,66 @@ test('invalid list, unavailable roots and late overlap cause no writes', async t
         assert.doesNotMatch(result.stdout, /yes\/no/)
         await assert.rejects(stat(dest), { code: 'ENOENT' })
     }
+})
+
+async function inspectCollection(sources, dest) {
+    const roots = await resolveArchivePaths(sources, dest)
+    const storage = await monitorStorage(roots.sources, roots.dest, [])
+    const { groups, failures } = await analyzeInventory(roots, storage)
+    assert.deepEqual(failures, [])
+    return groups
+}
+
+test('inventory retains all paths and the shared date across repeated dedup imports', async t => {
+    const { src, dest } = await setup(t)
+    const sources = [join(src, 'phone'), join(src, 'backup')]
+    for (const root of sources) await mkdir(root)
+    const first = join(sources[0], 'notes.txt')
+    const dated = join(sources[1], '2022-09-04_123.txt')
+    for (const path of [first, dated]) await writeFile(path, 'same notes')
+    const before = await inspectCollection(sources, dest)
+    assert.equal(before.length, 1)
+    assert.deepEqual(before[0].capture, { status: 'resolved', date: '2022-09-04' })
+    await assert.rejects(stat(dest), { code: 'ENOENT' })
+
+    const imported = await archive(sources, dest, undefined, { dedup: true })
+    assert.equal(imported.copied, 1)
+    assert.equal(imported.duplicates, 1)
+    const groups = await inspectCollection(sources, dest)
+    assert.equal(groups.length, 1)
+    assert.equal(groups[0].sha256, before[0].sha256)
+    assert.deepEqual(groups[0].capture, before[0].capture)
+    assert.deepEqual(groups[0].members.map(file => file.origin).sort(), ['archive', 'duplicate', 'source', 'source'])
+    assert.deepEqual(new Set(groups[0].members.map(file => file.path)), new Set([
+        first, dated, join(dest, 'unknown', 'notes.txt'), join(dest, 'duplicates', '2022', '09', '2022-09-04_123.txt')
+    ]))
+
+    const retry = await archive(sources, dest, undefined, { dedup: true })
+    assert.equal(retry.skipped, 2)
+    assert.equal(retry.failed, 0)
+    assert.deepEqual(await inspectCollection(sources, dest), groups)
+})
+
+test('a later source dates an existing archive copy without moving files or writing journals', async t => {
+    const { src, dest } = await setup(t)
+    const first = join(src, 'original.txt')
+    await writeFile(first, 'notes')
+    await archive(src, dest, undefined, { dedup: true })
+    const archived = join(dest, 'unknown', 'original.txt')
+    const names = ['manifest.jsonl', 'duplicates.jsonl']
+    const journals = () => Promise.all(names.map(name => readFile(join(dest, name))))
+    const previous = await journals()
+    const paths = await readdir(dest, { recursive: true })
+    const initial = await inspectCollection(src, dest)
+    assert.deepEqual(initial[0].capture, { status: 'unknown', date: null })
+    await writeFile(join(src, '2022-09-04_123.txt'), 'notes')
+    const updated = await inspectCollection(src, dest)
+    assert.equal(updated.length, 1)
+    assert.equal(updated[0].members.length, 3)
+    assert.deepEqual(updated[0].capture, { status: 'resolved', date: '2022-09-04' })
+    assert.equal(await readFile(archived, 'utf8'), 'notes')
+    assert.deepEqual(await readdir(dest, { recursive: true }), paths)
+    assert.deepEqual(await journals(), previous)
 })
 
 test('dedup separates physical copies, logs paths and skips repeat runs', async t => {
