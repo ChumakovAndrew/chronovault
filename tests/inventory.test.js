@@ -4,7 +4,7 @@ import { appendFileSync, renameSync } from 'node:fs'
 import { link, lstat, mkdir, mkdtemp, open, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { collectInventory, groupFilesBySize, hashCandidates } from '../utils/inventory.js'
+import { collectInventory, groupByContent, groupFilesBySize, hashCandidates } from '../utils/inventory.js'
 import { resolveArchivePaths } from '../utils/archive.js'
 
 const options = { check: async () => {} }
@@ -136,6 +136,51 @@ async function candidates(t, data = 'abc') {
     await writeFile(target, data)
     return { roots, source, target }
 }
+
+test('groups identical source, archive and duplicate paths without choosing a primary copy', async t => {
+    const { roots, source, target } = await candidates(t)
+    const renamed = join(roots.sources[1], 'renamed')
+    const other = join(roots.sources[1], 'other')
+    const duplicate = join(roots.dest, 'duplicates', 'extra')
+    await link(source, renamed)
+    await writeFile(other, 'xyz')
+    await mkdir(join(roots.dest, 'duplicates'))
+    await writeFile(duplicate, 'abc')
+    const inventory = await collectInventory(roots, options)
+    const hashed = await hashCandidates(inventory, options)
+    const { groups, failures } = groupByContent(hashed)
+    assert.deepEqual(failures, [])
+    assert.equal(groups.length, 2)
+    const [copies, distinct] = groups
+    assert.equal(copies.size, 3n)
+    assert.equal(copies.sha256, hashed.files[0].sha256)
+    assert.deepEqual(copies.members, hashed.files.filter(file => file.path !== other))
+    assert.deepEqual(new Set(copies.members.map(file => file.path)), new Set([source, renamed, target, duplicate]))
+    assert.equal(distinct.size, copies.size)
+    assert.notEqual(distinct.sha256, copies.sha256)
+    assert.deepEqual(distinct.members.map(file => file.path), [other])
+})
+
+test('keeps unhashed paths separate and compares exact sizes even with matching digests', () => {
+    const sha256 = 'a'.repeat(64)
+    const size = 2n ** 53n
+    const files = [
+        { path: 'a', size, sha256 },
+        { path: 'b', size: 0n },
+        { path: 'c', size: size + 1n, sha256 },
+        { path: 'd', size: 0n },
+        { path: 'e', size, sha256 }
+    ]
+    const { groups } = groupByContent({ files })
+    assert.deepEqual(groups.map(group => group.members.map(file => file.path)), [['a', 'e'], ['b'], ['c'], ['d']])
+    assert.equal(groups[1].sha256, null)
+    assert.equal(groups[0].members[1], files[4])
+})
+
+test('preserves failures without creating groups for rejected files', () => {
+    const failures = [{ source: 'missing', status: 'failed', error: 'unavailable' }]
+    assert.deepEqual(groupByContent({ files: [], failures }), { groups: [], failures })
+})
 
 test('hashes only repeated sizes, preserving order, distinct content and previous failures', async t => {
     const { roots } = await candidates(t)

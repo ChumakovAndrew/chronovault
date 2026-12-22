@@ -41,6 +41,28 @@ export async function hashCandidates({ files, failures = [] }, { check, signal }
     return result
 }
 
+// Consume hashCandidates output in inventory order. An unhashed path stands alone.
+export function groupByContent({ files, failures = [] }) {
+    const groups = []
+    const byContent = new Map()
+    for (const file of files) {
+        const { size, sha256 = null } = file
+        if (!sha256) {
+            groups.push({ size, sha256: null, members: [file] })
+            continue
+        }
+        const key = size + ':' + sha256
+        let group = byContent.get(key)
+        if (!group) {
+            group = { size, sha256, members: [] }
+            byContent.set(key, group)
+            groups.push(group)
+        }
+        group.members.push(file)
+    }
+    return { groups, failures }
+}
+
 // Use resolved, non-overlapping roots from resolveArchivePaths. Never create the archive.
 export async function collectInventory({ sources, dest, failures = [] }, { check, signal }) {
     const files = []
