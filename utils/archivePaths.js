@@ -6,6 +6,14 @@ import { directory, syncDirectory, writeNew } from './durableFiles.js'
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 const targetFields = ['target', 'originalTarget', 'duplicateTarget']
+const reserved = new Set(['.archiver', 'duplicates.jsonl', 'manifest.jsonl'])
+const temporary = /^\.[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.part$/i
+
+export function isArchiveEntry(entry, atRoot, includeDuplicates = false) {
+    if (atRoot && reserved.has(entry.name)) return false
+    if (atRoot && entry.name === 'duplicates') return includeDuplicates && entry.isDirectory()
+    return !entry.isFile() || !temporary.test(entry.name)
+}
 
 // If a transfer omitted hidden files, do not assign a new ID to existing records.
 async function journalIdentity(root) {

@@ -4,7 +4,7 @@ import { rethrowStorageError } from './storage.js'
 
 // Process one file at a time. Errors from checks and file handlers must propagate.
 export async function scanFiles(folder, options) {
-    const { signal, check, onFile, onDirectoryError } = options
+    const { signal, check, onFile, onDirectoryError, include } = options
     if (signal?.aborted) return
     await check()
     let entries
@@ -19,6 +19,7 @@ export async function scanFiles(folder, options) {
     }
     for (const entry of entries) {
         if (signal?.aborted) return
+        if (include && !include(folder, entry)) continue
         if (entry.isDirectory()) {
             await scanFiles(join(folder, entry.name), options)
         } else if (entry.isFile()) {

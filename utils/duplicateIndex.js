@@ -1,11 +1,8 @@
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { decodeRecord } from './archivePaths.js'
+import { decodeRecord, isArchiveEntry } from './archivePaths.js'
 import { checksum } from './checksum.js'
-
-const reserved = new Set(['.archiver', 'duplicates', 'duplicates.jsonl', 'manifest.jsonl'])
-const temporary = /^\.[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.part$/i
 
 async function inspect(path) {
     try {
@@ -59,10 +56,10 @@ export async function createDuplicateIndex(destination, archiveId) {
 
     async function scan(folder) {
         for (const item of await readdir(folder, { withFileTypes: true })) {
-            if (folder === root && reserved.has(item.name)) continue
+            if (!isArchiveEntry(item, folder === root)) continue
             const target = join(folder, item.name)
             if (item.isDirectory()) await scan(target)
-            else if (item.isFile() && !temporary.test(item.name)) {
+            else if (item.isFile()) {
                 const stats = await inspect(target)
                 if (stats?.isFile()) files.set(target, { target, size: stats.size })
             }
