@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readdir, realpath } from 'node:fs/promises'
+import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, parse, resolve } from 'node:path'
 import { dateFromFilename } from '../helpers/resolveCaptureDate.js'
 import { resolveSources } from '../helpers/resolveSources.js'
@@ -13,6 +13,7 @@ import { checksum } from './checksum.js'
 import { createDuplicateIndex } from './duplicateIndex.js'
 import { copyFileSafe } from './copyFileSafe.js'
 import { readMetadata } from './readMetadata.js'
+import { scanFiles } from './scanFiles.js'
 
 async function inspect(path) {
     try {
@@ -199,43 +200,26 @@ async function runArchive(dest, sources, failures, dedup, signal, storage, progr
         progress?.complete(record, totals)
     }
 
-    async function visit(folder, check) {
-        await check()
-        let entries
+    async function onDirectoryError(folder, error) {
+        progress?.clear()
+        console.error(folder, error.message)
+        await log({ source: folder, status: 'failed', error: error.message })
+    }
+
+    async function importFile(source, check) {
+        const record = { source }
         try {
-            if (!(await lstat(folder)).isDirectory()) throw new Error('Source must be a directory')
-            entries = await readdir(folder, { withFileTypes: true })
+            Object.assign(record, await processFile(source, dest, record, state, recovery, check, progress))
         } catch (error) {
             rethrowStorageError(error)
-            await check()
+            if (recovery.pending) throw error
+            record.status = 'failed'
+            record.error = error.message
             progress?.clear()
-            console.error(folder, error.message)
-            await log({ source: folder, status: 'failed', error: error.message })
-            return
+            console.error(source, error.message)
         }
-        for (const entry of entries) {
-            if (signal?.aborted) return
-            if (!entry.isFile() && !entry.isDirectory()) continue
-            const source = join(folder, entry.name)
-            if (entry.isDirectory()) {
-                await visit(source, check)
-                continue
-            }
-            await check()
-            const record = { source }
-            try {
-                Object.assign(record, await processFile(source, dest, record, state, recovery, check, progress))
-            } catch (error) {
-                rethrowStorageError(error)
-                if (recovery.pending) throw error
-                record.status = 'failed'
-                record.error = error.message
-                progress?.clear()
-                console.error(source, error.message)
-            }
-            await check()
-            await log(record)
-        }
+        await check()
+        await log(record)
     }
 
     try {
@@ -265,7 +249,10 @@ async function runArchive(dest, sources, failures, dedup, signal, storage, progr
             if (signal?.aborted) break
             progress?.stage('Scanning directories')
             const check = () => storage.check(source)
-            await visit(source, check)
+            await scanFiles(source, {
+                signal, check, onDirectoryError,
+                onFile: path => importFile(path, check)
+            })
             await check()
         }
         await checkpoint()
