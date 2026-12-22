@@ -306,6 +306,27 @@ test('PNG retains GNOME wall time across midnight, noon and seasonal offsets', (
     }).source, 'EXIF:DateTimeOriginal')
 })
 
+test('Telegram photo and thumbnail names supply local dates without overriding EXIF', () => {
+    for (const name of ['photo_1000@16-11-2024_11-24-53.jpg', 'photo_1000@16-11-2024_11-24-53_thumb.jpg']) {
+        const filename = {
+            source: 'FileName', date: '2024-11-16', time: '11:24:53', offset: null, subsecond: null
+        }
+        assert.deepEqual(resolveCaptureDate({}, name), filename)
+        const tags = { 'EXIF:DateTimeOriginal': '2021:08:15 00:01:00' }
+        assert.equal(resolveCaptureDate(tags, name).source, 'EXIF:DateTimeOriginal')
+        assert.deepEqual(collectCaptureDates(tags, name)[1], filename)
+    }
+    assert.equal(resolveCaptureDate({}, 'photo_7@03-04-2024_00-01-02.jpg').date, '2024-04-03')
+})
+
+test('rejects malformed Telegram names, impossible dates and invalid times', () => {
+    for (const name of ['photo_1@29-02-2023_11-24-53.jpg', 'photo_1@16-11-2024_24-00-00_thumb.jpg',
+        'photo_x@16-11-2024_11-24-53.jpg', 'photo_1@16-11-2024_11-24-53_extra.jpg',
+        'photo_1@2024-11-16_11-24-53.jpg']) {
+        assert.equal(resolveCaptureDate({}, name), null, name)
+    }
+})
+
 test('recognized basenames supply dates only as a fallback', () => {
     for (const name of ['Screenshot from 2024-02-29 17-22-40.png', '2024-02-29_17-22-40.jpg',
         'IMG_20240229_172240.jpg', 'VID_20240229_172240.mp4', 'Screenshot_20240229_172240.png']) {

@@ -84,11 +84,14 @@ export function dateFromFilename(path) {
         ?? /^(?:(?:Screenshot|IMG|VID)_)?(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_\d{3})?$/i.exec(name)
         ?? /^Screenshot_(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})_.+$/i.exec(name)
         ?? /^Screenshot (\d{4})-(\d{2})-(\d{2}) (\d{2})(\d{2})(\d{2})$/i.exec(name)
+    const telegram = /^photo_\d+@(\d{2})-(\d{2})-(\d{4})_(\d{2})-(\d{2})-(\d{2})(?:_thumb)?$/i.exec(name)
     const legacy = /^(\d{4})-(\d{2})-(\d{2})_\d+$/.exec(name)
-    const match = full ?? legacy ?? /^IMG-(\d{4})(\d{2})(\d{2})-WA\d+$/i.exec(name)
+    const match = full ?? telegram ?? legacy ?? /^IMG-(\d{4})(\d{2})(\d{2})-WA\d+$/i.exec(name)
     if (!match) return null
-    const date = match.slice(1, 4).join('-')
-    const time = full ? full.slice(4).join(':') : null
+    const parts = match.slice(1, 4)
+    if (telegram) parts.reverse() // Telegram exports use DD-MM-YYYY.
+    const date = parts.join('-')
+    const time = full || telegram ? match.slice(4).join(':') : null
     if (!validDate(date, time)) return null
     return { source: legacy ? 'ArchiveFileName' : 'FileName', date, time, subsecond: null, offset: null }
 }
