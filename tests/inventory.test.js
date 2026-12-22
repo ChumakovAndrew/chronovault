@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { link, lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFileSync, renameSync } from 'node:fs'
+import { link, lstat, mkdir, mkdtemp, open, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { collectInventory, groupFilesBySize } from '../utils/inventory.js'
+import { collectInventory, groupFilesBySize, hashCandidates } from '../utils/inventory.js'
 import { resolveArchivePaths } from '../utils/archive.js'
 
 const options = { check: async () => {} }
@@ -124,4 +125,104 @@ test('never returns a partial inventory after cancellation or a failed storage c
             if (!source) throw new Error('Destination drive changed')
         }
     }), /Destination drive changed/)
+})
+
+async function candidates(t, data = 'abc') {
+    const roots = await setup(t)
+    const source = join(roots.sources[0], 'photo')
+    const target = join(roots.dest, 'copy')
+    await mkdir(roots.dest)
+    await writeFile(source, data)
+    await writeFile(target, data)
+    return { roots, source, target }
+}
+
+test('hashes only repeated sizes, preserving order, distinct content and previous failures', async t => {
+    const { roots } = await candidates(t)
+    const other = join(roots.sources[1], 'other')
+    const single = join(roots.sources[1], 'video')
+    await writeFile(other, 'xyz')
+    await writeFile(single, 'longer')
+    const input = await collectInventory(roots, options)
+    input.failures.push({ source: 'missing', status: 'failed', error: 'unavailable' })
+    await rm(single) // Any attempt to open the unique size would fail.
+    const { files, failures } = await hashCandidates(input, options)
+    assert.deepEqual(failures, input.failures)
+    assert.deepEqual(files.map(file => file.path), input.files.map(file => file.path))
+    const abc = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    assert.equal(files[0].sha256, abc)
+    assert.equal(files.at(-1).sha256, abc)
+    assert.notEqual(files.find(file => file.path === other).sha256, abc)
+    assert.equal(files.find(file => file.path === single).sha256, undefined)
+    assert.ok(input.files.every(file => !('sha256' in file)))
+})
+
+test('hashes empty files and rejects an archive copy changed since inventory', async t => {
+    const { roots, target } = await candidates(t, '')
+    const input = await collectInventory(roots, options)
+    const { files } = await hashCandidates(input, options)
+    assert.equal(files.length, 2)
+    for (const file of files) {
+        assert.equal(file.sha256, 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+    }
+    await writeFile(target, 'new')
+    await assert.rejects(hashCandidates(input, options), /changed before hashing/)
+})
+
+test('excludes a replaced source even when its size is unchanged', async t => {
+    const { roots, source, target } = await candidates(t)
+    const input = await collectInventory(roots, options)
+    renameSync(source, source + '.old')
+    await writeFile(source, 'xyz')
+    const { files, failures } = await hashCandidates(input, options)
+    assert.deepEqual(files.map(file => file.path), [target])
+    assert.deepEqual(failures, [{ source, status: 'failed', error: 'File changed before hashing' }])
+})
+
+// Trigger the change on the first chunk, independent of disk speed.
+async function onFirstChunk(t, path, action) {
+    const handle = await open(path)
+    const prototype = Object.getPrototypeOf(handle)
+    await handle.close()
+    const create = prototype.createReadStream
+    t.mock.method(prototype, 'createReadStream', function (options) {
+        const stream = create.call(this, options)
+        stream.once('data', action)
+        return stream
+    }, { times: 1 })
+}
+
+test('discards a digest if the source grows during reading', async t => {
+    const { roots, source, target } = await candidates(t, Buffer.alloc(256 * 1024))
+    const input = await collectInventory(roots, options)
+    await onFirstChunk(t, source, () => appendFileSync(source, 'more'))
+    const { files, failures } = await hashCandidates(input, options)
+    assert.deepEqual(files.map(file => file.path), [target])
+    assert.deepEqual(failures, [{ source, status: 'failed', error: 'File changed during hashing' }])
+})
+
+test('rejects a changed path even when the open file is unchanged', async t => {
+    const { roots, source } = await candidates(t)
+    const input = await collectInventory(roots, options)
+    const root = roots.sources[0]
+    const replacement = root + '.new'
+    await mkdir(replacement)
+    await writeFile(join(replacement, 'photo'), 'xyz')
+    await onFirstChunk(t, source, () => {
+        renameSync(root, root + '.old')
+        renameSync(replacement, root)
+    })
+    const { failures } = await hashCandidates(input, options)
+    assert.deepEqual(failures, [{ source, status: 'failed', error: 'File changed during hashing' }])
+})
+
+test('storage failures and mid-read cancellation stop the entire hashing pass', async t => {
+    const { roots, source } = await candidates(t, Buffer.alloc(256 * 1024))
+    const input = await collectInventory(roots, options)
+    await assert.rejects(hashCandidates(input, {
+        check() { throw new Error('Storage changed') }
+    }), /Storage changed/)
+    const controller = new AbortController()
+    await onFirstChunk(t, source, () => controller.abort())
+    await assert.rejects(hashCandidates(input, { ...options, signal: controller.signal }), { name: 'AbortError' })
 })

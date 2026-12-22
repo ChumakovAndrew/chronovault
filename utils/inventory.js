@@ -1,12 +1,44 @@
 import { lstat } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { isArchiveEntry } from './archivePaths.js'
+import { checksum } from './checksum.js'
 import { scanFiles } from './scanFiles.js'
 import { rethrowStorageError } from './storage.js'
 
 // Only groups with multiple paths need hashing to check for identical content.
 export function groupFilesBySize(files) {
     return Map.groupBy(files, file => file.size)
+}
+
+// Keep the inventory order and only publish hashes from stable reads.
+export async function hashCandidates({ files, failures = [] }, { check, signal }) {
+    signal?.throwIfAborted()
+    const sizes = groupFilesBySize(files)
+    const result = { files: [], failures: [...failures] }
+    for (const file of files) {
+        signal?.throwIfAborted()
+        if (sizes.get(file.size).length === 1) {
+            result.files.push(file)
+            continue
+        }
+        const source = file.origin === 'source' ? file.root : undefined
+        await check(source)
+        let sha256
+        try {
+            sha256 = await checksum(file.path, { expected: file, signal })
+        } catch (error) {
+            signal?.throwIfAborted()
+            rethrowStorageError(error)
+            if (file.origin !== 'source') throw error
+            await check(source)
+            result.failures.push({ source: file.path, status: 'failed', error: error.message })
+            continue
+        }
+        await check(source)
+        result.files.push({ ...file, sha256 })
+    }
+    signal?.throwIfAborted()
+    return result
 }
 
 // Use resolved, non-overlapping roots from resolveArchivePaths. Never create the archive.

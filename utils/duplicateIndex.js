@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { decodeRecord, isArchiveEntry } from './archivePaths.js'
-import { checksum } from './checksum.js'
+import { checksum, unchanged } from './checksum.js'
 
 async function inspect(path) {
     try {
@@ -10,11 +10,6 @@ async function inspect(path) {
     } catch (error) {
         if (error.code !== 'ENOENT') throw error
     }
-}
-
-function unchanged(a, b) {
-    return b?.isFile() && a.dev === b.dev && a.ino === b.ino &&
-        a.size === b.size && a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs
 }
 
 // Only use the manifest to prioritize candidates. Never open a path supplied by a record.
