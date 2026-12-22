@@ -4,6 +4,11 @@ import { isArchiveEntry } from './archivePaths.js'
 import { scanFiles } from './scanFiles.js'
 import { rethrowStorageError } from './storage.js'
 
+// Only groups with multiple paths need hashing to check for identical content.
+export function groupFilesBySize(files) {
+    return Map.groupBy(files, file => file.size)
+}
+
 // Use resolved, non-overlapping roots from resolveArchivePaths. Never create the archive.
 export async function collectInventory({ sources, dest, failures = [] }, { check, signal }) {
     const files = []

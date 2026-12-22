@@ -3,10 +3,21 @@ import assert from 'node:assert/strict'
 import { link, lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { collectInventory } from '../utils/inventory.js'
+import { collectInventory, groupFilesBySize } from '../utils/inventory.js'
 import { resolveArchivePaths } from '../utils/archive.js'
 
 const options = { check: async () => {} }
+
+test('groups empty files and keeps adjacent sizes beyond safe integer precision distinct', () => {
+    assert.equal(groupFilesBySize([]).size, 0)
+    const large = 2n ** 53n
+    const files = [{ size: 0n }, { size: large }, { size: large + 1n }, { size: 0n }]
+    const groups = groupFilesBySize(files)
+    assert.deepEqual([...groups.keys()], [0n, large, large + 1n])
+    assert.deepEqual(groups.get(0n), [files[0], files[3]])
+    assert.deepEqual(groups.get(large), [files[1]])
+    assert.deepEqual(groups.get(large + 1n), [files[2]])
+})
 
 async function setup(t) {
     const dir = await mkdtemp(join(tmpdir(), 'inventory-'))
@@ -15,6 +26,26 @@ async function setup(t) {
     for (const root of sources) await mkdir(root)
     return resolveArchivePaths(sources, join(dir, 'archive'))
 }
+
+test('groups inventory paths by size across sources and archive without assuming equal content', async t => {
+    const roots = await setup(t)
+    const { sources: [phone, camera], dest } = roots
+    await mkdir(join(dest, 'duplicates'), { recursive: true })
+    const paths = [join(phone, 'photo'), join(camera, 'other'), join(dest, 'copy'), join(dest, 'duplicates', 'extra')]
+    for (const path of paths) await writeFile(path, path === paths[1] ? 'xyz' : 'abc')
+    const single = join(phone, 'video')
+    await writeFile(single, 'longer')
+    const { files } = await collectInventory(roots, options)
+    const original = [...files]
+    const groups = groupFilesBySize(files)
+    assert.deepEqual(files, original)
+    assert.equal(groups.size, 2)
+    assert.deepEqual(groups.get(6n).map(file => file.path), [single])
+    const candidates = groups.get(3n)
+    assert.deepEqual(candidates.map(file => file.path), original.filter(file => file.size === 3n).map(file => file.path))
+    assert.deepEqual(new Set(candidates.map(file => file.path)), new Set(paths))
+    for (const file of candidates) assert.ok(original.includes(file))
+})
 
 test('preserves source order, distinct hard link paths and exact file snapshots without creating an archive', async t => {
     const roots = await setup(t)
