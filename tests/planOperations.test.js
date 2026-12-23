@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { archive, resolveArchivePaths } from '../utils/archive.js'
 import { analyzeInventory } from '../utils/inventory.js'
+import { buildImportPlan } from '../utils/importPlan.js'
 import { planOperations } from '../utils/planOperations.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
 import { monitorStorage } from '../utils/storage.js'
@@ -71,6 +72,26 @@ test('combines a verified skip, a new duplicate and an unhashed singleton', asyn
     assert.equal(duplicate.target, join(dest, 'duplicates/unknown/copy.txt'))
     assert.equal(copy.target, join(dest, 'unknown/other.txt'))
     assert.equal(copy.sha256, null)
+})
+
+test('a date recommendation leaves the actual archived target and directory tree intact', async t => {
+    const roots = await setup(t)
+    const { sources: [phone, telegram], dest } = roots
+    await writeFile(join(phone, 'notes.txt'), 'same')
+    await archive(phone, dest, undefined, { dedup: true })
+    await writeFile(join(telegram, '2022-09-04_123.txt'), 'same')
+    const before = await readdir(dest, { recursive: true })
+    const storage = await monitorStorage(roots.sources, dest, [])
+    const inventory = await analyzeInventory(roots, storage)
+    const result = await buildImportPlan(roots, inventory, storage)
+    const path = join(dest, 'unknown/notes.txt')
+    assert.deepEqual(result.operations.map(op => op.action), ['skip', 'duplicate'])
+    assert.equal(result.operations[0].target, path)
+    assert.equal(result.operations[1].originalTarget, path)
+    assert.deepEqual(result.recommendations, [
+        { code: 'review-date-folder', path, folder: join(dest, '2022/09'), date: '2022-09-04' }
+    ])
+    assert.deepEqual(await readdir(dest, { recursive: true }), before)
 })
 
 test('a skipped duplicate cannot become the main target after the original disappears', async t => {
