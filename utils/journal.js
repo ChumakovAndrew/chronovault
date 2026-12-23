@@ -3,13 +3,16 @@ import { isUtf8 } from 'node:buffer'
 import { constants } from 'node:fs'
 import { lstat, open, rename } from 'node:fs/promises'
 import { join } from 'node:path'
+import { validateJournalRecord } from './archivePaths.js'
 import { directory, syncDirectory, writeNew } from './durableFiles.js'
 
 // Preserve raw bytes, including malformed UTF-8, in the backup. Do not buffer the whole journal.
 async function* scan(file, name, header, state, rewrite = false) {
     let first = true
+    let lineNumber = 0
     let tail = Buffer.alloc(0)
     function valid(line) {
+        lineNumber++
         if (first) {
             first = false
             if (!line.equals(header)) throw new Error('Unrecognized file ' + name)
@@ -25,11 +28,12 @@ async function* scan(file, name, header, state, rewrite = false) {
         }
         if (!row || typeof row !== 'object' || Array.isArray(row)) {
             state.invalid++
+            state.onIssue?.('invalid-json', lineNumber)
             return false
         }
-        if (row.archiveId && row.archiveId !== state.archiveId) throw new Error('Journal belongs to another archive')
+        validateJournalRecord(state.archiveId, row)
         if (state.operationId && row.operationId === state.operationId) state.logged = true
-        state.visit?.(row)
+        state.visit?.(row, lineNumber)
         return true
     }
 
@@ -48,25 +52,27 @@ async function* scan(file, name, header, state, rewrite = false) {
     }
     if (tail.length) {
         state.unterminated = true
+        state.onIssue?.('unterminated-line', lineNumber + 1)
         if (valid(tail) && rewrite) yield Buffer.concat([tail, Buffer.from('\n')])
     }
     if (first) throw new Error('Empty journal ' + name)
 }
 
 // Validate existing records without creating a journal or repairing partial writes.
-export async function visitJournal(root, name, format, archiveId, visit, signal) {
+export async function visitJournal(root, name, format, archiveId, visit, signal, onIssue) {
     const path = join(root, name)
     const stats = await lstat(path).catch(error => {
         if (error.code !== 'ENOENT') throw error
     })
-    if (!stats) return
+    if (!stats) return false
     if (!stats.isFile() || stats.nlink !== 1) throw new Error('Unsafe journal')
     const input = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
         const header = Buffer.from(JSON.stringify({ format }))
-        const state = { archiveId, invalid: 0, visit, signal }
+        const state = { archiveId, invalid: 0, visit, signal, onIssue }
         for await (const _ of scan(input, name, header, state)) { /* read only */ }
-        if (state.invalid || state.unterminated) throw new Error('Journal requires recovery: ' + name)
+        if (!onIssue && (state.invalid || state.unterminated)) throw new Error('Journal requires recovery: ' + name)
+        return true
     } finally {
         await input.close()
     }

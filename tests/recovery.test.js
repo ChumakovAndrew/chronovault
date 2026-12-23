@@ -25,9 +25,10 @@ async function setup(t) {
 const rows = async path => (await readFile(path, 'utf8')).trim().split('\n').slice(1).map(JSON.parse)
 
 test('repairs both journals with exact backups, even across blocks, once', async t => {
-    const { main, report, backups, run } = await setup(t)
-    const first = JSON.stringify({ status: 'failed', source: 'я'.repeat(40000) })
-    const last = JSON.stringify({ status: 'failed', source: 'last' })
+    const { dest, main, report, backups, run } = await setup(t)
+    const { id: archiveId } = JSON.parse(await readFile(join(dest, '.archiver/archive.json'), 'utf8'))
+    const first = JSON.stringify({ archiveId, status: 'failed', source: 'я'.repeat(40000) })
+    const last = JSON.stringify({ archiveId, status: 'failed', source: 'last' })
     const damaged = Buffer.concat([await readFile(main), Buffer.from(first + '\n{bad}\n'),
         Buffer.from([0xff, 10]), Buffer.from(last)])
     const partial = Buffer.concat([await readFile(report), Buffer.from('{"sha256":')])
