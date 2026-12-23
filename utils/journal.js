@@ -29,10 +29,12 @@ async function* scan(file, name, header, state, rewrite = false) {
         }
         if (row.archiveId && row.archiveId !== state.archiveId) throw new Error('Journal belongs to another archive')
         if (state.operationId && row.operationId === state.operationId) state.logged = true
+        state.visit?.(row)
         return true
     }
 
     for await (const chunk of file.createReadStream({ start: 0, autoClose: false })) {
+        state.signal?.throwIfAborted()
         const data = tail.length ? Buffer.concat([tail, chunk]) : chunk
         let start = 0
         let end
@@ -49,6 +51,25 @@ async function* scan(file, name, header, state, rewrite = false) {
         if (valid(tail) && rewrite) yield Buffer.concat([tail, Buffer.from('\n')])
     }
     if (first) throw new Error('Empty journal ' + name)
+}
+
+// Validate existing records without creating a journal or repairing partial writes.
+export async function visitJournal(root, name, format, archiveId, visit, signal) {
+    const path = join(root, name)
+    const stats = await lstat(path).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+    })
+    if (!stats) return
+    if (!stats.isFile() || stats.nlink !== 1) throw new Error('Unsafe journal')
+    const input = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+        const header = Buffer.from(JSON.stringify({ format }))
+        const state = { archiveId, invalid: 0, visit, signal }
+        for await (const _ of scan(input, name, header, state)) { /* read only */ }
+        if (state.invalid || state.unterminated) throw new Error('Journal requires recovery: ' + name)
+    } finally {
+        await input.close()
+    }
 }
 
 async function repair(root, file, name, header, state) {
