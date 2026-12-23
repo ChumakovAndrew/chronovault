@@ -16,6 +16,7 @@ export function dateRank({ source, time }) {
     if (source === 'FileName' && time) return candidates.length
     if (source === 'FileName' || source === 'ArchiveFileName') return candidates.length + 1
     if (source === 'UnixFileName') return candidates.length + 2
+    if (source === 'GenericFileName') return candidates.length + 3
     return null
 }
 
@@ -71,7 +72,10 @@ function validDate(date, time) {
 
 // Search only the basename. Look ahead so overlapping dates are checked too.
 export function genericDateFromFilename(path) {
-    const { name } = parse(path)
+    return genericDateFromStem(parse(path).name)
+}
+
+function genericDateFromStem(name) {
     // Only the Telegram parser can validate the identifier, timestamp and suffix together.
     if (/^photo_[^@]*@/i.test(name)) return null
     const pattern = /(?<!\p{N})(?=(\d{4}|\d{2})([._-])(\d{2})\2(\d{4}|\d{2})(?!\p{N}))/gu
@@ -115,7 +119,10 @@ export function dateFromFilename(path) {
     const telegram = /^photo_\d+@(\d{2})-(\d{2})-(\d{4})_(\d{2})-(\d{2})-(\d{2})(?:_thumb)?$/i.exec(name)
     const legacy = /^(\d{4})-(\d{2})-(\d{2})_\d+$/.exec(name)
     const match = full ?? telegram ?? legacy ?? /^IMG-(\d{4})(\d{2})(\d{2})-WA\d+$/i.exec(name)
-    if (!match) return null
+    if (!match) {
+        const date = genericDateFromStem(name)
+        return date ? { source: 'GenericFileName', date, time: null, subsecond: null, offset: null } : null
+    }
     const parts = match.slice(1, 4)
     if (telegram) parts.reverse() // Telegram exports use DD-MM-YYYY.
     const date = parts.join('-')

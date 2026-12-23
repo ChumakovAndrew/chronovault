@@ -342,6 +342,18 @@ test('generic search skips dotted version numbers and adjacent Unicode digits', 
     assert.equal(genericDateFromFilename('album.2024.11.16.edited.jpg'), '2024-11-16')
 })
 
+test('generic dates remain secondary to embedded metadata and never rescue invalid known timestamps', () => {
+    const tags = { 'EXIF:DateTimeOriginal': '2021:08:15 00:01:00' }
+    const name = 'family_2024-07-15.jpg'
+    assert.equal(resolveCaptureDate(tags, name).date, '2021-08-15')
+    assert.deepEqual(collectCaptureDates(tags, name).map(item => item.source),
+        ['EXIF:DateTimeOriginal', 'GenericFileName'])
+    for (const invalid of ['photo_2024-07-15_25-00-00.jpg', '2024-02-31_123.jpg',
+        '2020-01-01_2024-01-01.zip', 'v1.2024.11.16.2.txt']) {
+        assert.equal(resolveCaptureDate({}, invalid), null, invalid)
+    }
+})
+
 test('Telegram photo and thumbnail names supply local dates without overriding EXIF', () => {
     for (const name of ['photo_1000@16-11-2024_11-24-53.jpg', 'photo_1000@16-11-2024_11-24-53_thumb.jpg']) {
         const filename = {
