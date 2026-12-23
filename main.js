@@ -10,6 +10,8 @@ import { auditIntegrity } from './utils/auditIntegrity.js'
 import { printVerification } from './utils/verificationReport.js'
 import { auditArchive } from './utils/archiveAudit.js'
 import { printAudit } from './utils/auditReport.js'
+import { previewReorganization } from './utils/organizePlan.js'
+import { printReorganization } from './utils/organizeReport.js'
 
 function printStorage(label, report) {
     console.log(label + ':', report.path)
@@ -83,7 +85,8 @@ function printTopology({ sources, destination, topology }) {
 }
 
 async function run() {
-    const auditing = process.argv.includes('--audit', 2)
+    const organizing = process.argv.includes('--organize', 2) || process.argv.includes('--dry-run', 2)
+    const auditing = process.argv.includes('--audit', 2) || organizing
     const verifying = auditing || process.argv.includes('--verify', 2)
     const stop = new AbortController()
     const progress = createProgress()
@@ -121,7 +124,13 @@ async function run() {
     }
 
     try {
-        const { sources, dest, dedup, mounts, inspect, verify, audit } = await getArgs(process.argv)
+        const { sources, dest, dedup, mounts, inspect, verify, audit, organize } = await getArgs(process.argv)
+        if (organize) {
+            console.log('Previewing archive reorganization (dry run)...')
+            const result = await previewReorganization(dest, { signal: stop.signal })
+            if (!stop.signal.aborted) process.exitCode = printReorganization(result)
+            return
+        }
         if (audit) {
             console.log('Auditing SHA-256 checksums, duplicates, capture dates and folders...')
             const result = await auditArchive(dest, { signal: stop.signal })
