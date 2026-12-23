@@ -72,15 +72,26 @@ function validDate(date, time) {
 // Search only the basename. Look ahead so overlapping dates are checked too.
 export function genericDateFromFilename(path) {
     const { name } = parse(path)
-    const pattern = /(?<!\d)(?=(\d{4}|\d{2})([._-])(\d{2})\2(\d{4}|\d{2})(?!\d))/g
+    // Only the Telegram parser can validate the identifier, timestamp and suffix together.
+    if (/^photo_[^@]*@/i.test(name)) return null
+    const pattern = /(?<!\p{N})(?=(\d{4}|\d{2})([._-])(\d{2})\2(\d{4}|\d{2})(?!\p{N}))/gu
     let found = null
-    for (const [, first, , month, last] of name.matchAll(pattern)) {
+    for (const match of name.matchAll(pattern)) {
+        const [, first, separator, month, last] = match
         if (first.length === last.length) continue
+        const end = match.index + 10
+        // Reject a date embedded in a longer dotted version number.
+        if (separator === '.' && (/\d\./.test(name.slice(Math.max(0, match.index - 2), match.index)) ||
+            /\.\d/.test(name.slice(end, end + 2)))) {
+            return null
+        }
         const [year, day] = first.length === 4 ? [first, last] : [last, first]
         // A trailing year can mean DD-MM-YYYY or MM-DD-YYYY.
         if (last.length === 4 && Number(day) <= 12 && day !== month) return null
         const date = [year, month, day].join('-')
-        if (!validDate(date) || (found && found !== date)) return null
+        const clock = /^[ T_-](\d{2})([-:.]?)(\d{2})\2(\d{2})(?!\d)/i.exec(name.slice(end, end + 10))
+        const time = clock ? [clock[1], clock[3], clock[4]].join(':') : null
+        if (!validDate(date, time) || (found && found !== date)) return null
         found = date
     }
     return found

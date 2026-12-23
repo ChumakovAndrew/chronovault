@@ -325,6 +325,23 @@ test('generic date search rejects ambiguous, invalid, partial or conflicting dat
     }
 })
 
+test('generic search validates adjacent times without treating the clock as a date', () => {
+    for (const suffix of ['_23-59-59', 'T00:00:00', '-18-30-45', ' 112453']) {
+        assert.equal(genericDateFromFilename('family_2024-07-15' + suffix + '.jpg'), '2024-07-15')
+    }
+    for (const suffix of ['_24-00-00', 'T12:60:00', '-18-30-60', ' 256000', '_25.00.00_edited']) {
+        assert.equal(genericDateFromFilename('family_2024-07-15' + suffix + '.jpg'), null, suffix)
+    }
+})
+
+test('generic search skips dotted version numbers and adjacent Unicode digits', () => {
+    for (const name of ['v1.2024.11.16.2.txt', 'build_2024.11.16.1.zip', 'v3.15.07.2024.txt',
+        'id_９2024-07-15.jpg', 'id_2024-07-15９.jpg']) {
+        assert.equal(genericDateFromFilename(name), null, name)
+    }
+    assert.equal(genericDateFromFilename('album.2024.11.16.edited.jpg'), '2024-11-16')
+})
+
 test('Telegram photo and thumbnail names supply local dates without overriding EXIF', () => {
     for (const name of ['photo_1000@16-11-2024_11-24-53.jpg', 'photo_1000@16-11-2024_11-24-53_thumb.jpg']) {
         const filename = {
@@ -343,6 +360,7 @@ test('rejects malformed Telegram names, impossible dates and invalid times', () 
         'photo_x@16-11-2024_11-24-53.jpg', 'photo_1@16-11-2024_11-24-53_extra.jpg',
         'photo_1@2024-11-16_11-24-53.jpg']) {
         assert.equal(resolveCaptureDate({}, name), null, name)
+        assert.equal(genericDateFromFilename(name), null, name)
     }
 })
 
