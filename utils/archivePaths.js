@@ -6,8 +6,13 @@ import { directory, syncDirectory, writeNew } from './durableFiles.js'
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 const targetFields = ['target', 'originalTarget', 'duplicateTarget']
+
 const reserved = new Set(['.archiver', 'duplicates.jsonl', 'manifest.jsonl'])
 const temporary = /^\.[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.part$/i
+
+export function targetName({ base, name, ext }, suffix) {
+    return suffix ? name + '_' + suffix + ext : base
+}
 
 export function isArchiveEntry(entry, atRoot, includeDuplicates = false) {
     if (atRoot && reserved.has(entry.name)) return false
@@ -16,7 +21,7 @@ export function isArchiveEntry(entry, atRoot, includeDuplicates = false) {
 }
 
 // If a transfer omitted hidden files, do not assign a new ID to existing records.
-async function journalIdentity(root) {
+async function journalIdentity(root, signal) {
     let id
     for (const name of ['manifest.jsonl', 'duplicates.jsonl']) {
         const path = join(root, name)
@@ -30,6 +35,7 @@ async function journalIdentity(root) {
         }
         try {
             for await (const line of file.readLines()) {
+                signal?.throwIfAborted()
                 let row
                 try {
                     row = JSON.parse(line)
@@ -53,8 +59,7 @@ export async function archiveDirectory(root) {
     return directory(join(root, '.archiver'))
 }
 
-export async function archiveIdentity(root) {
-    const path = join(await archiveDirectory(root), 'archive.json')
+async function storedIdentity(path) {
     const stats = await lstat(path).catch(error => {
         if (error.code !== 'ENOENT') throw error
     })
@@ -69,7 +74,23 @@ export async function archiveIdentity(root) {
             await existing.close()
         }
     }
+}
 
+// Planning must never create .archiver or assign a new identity.
+export async function readArchiveIdentity(root, signal) {
+    const folder = join(root, '.archiver')
+    const stats = await lstat(folder).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+    })
+    if (stats && !stats.isDirectory()) throw new Error('Unsafe directory ' + folder)
+    const id = stats && await storedIdentity(join(folder, 'archive.json'))
+    return id ?? journalIdentity(root, signal)
+}
+
+export async function archiveIdentity(root) {
+    const path = join(await archiveDirectory(root), 'archive.json')
+    const existing = await storedIdentity(path)
+    if (existing) return existing
     const id = await journalIdentity(root) ?? randomUUID()
     await writeNew(path, JSON.stringify({ version: 2, id }) + '\n')
     await syncDirectory(dirname(path))

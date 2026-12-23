@@ -18,6 +18,26 @@ function checkOrders([a, b, c], date, status) {
     }
 }
 
+test('generic filename evidence ranks last and cannot override stronger dates', () => {
+    const generic = member('family_2024-07-15_edited.jpg')
+    const unknown = member('copy.jpg')
+    assert.deepEqual(describeGroupDate([generic]).evidence, [{
+        source: 'GenericFileName', path: generic.path, date: '2024-07-15', priority: 16,
+        time: null, offset: null, subsecond: null
+    }])
+    checkOrders([generic, unknown, member('photo.jpg')], '2024-07-15', 'resolved')
+    checkOrders([generic, unknown, member('Birthday 16.07.2024.jpg')], null, 'conflict')
+    for (const stronger of [
+        member('camera.jpg', { 'EXIF:DateTimeOriginal': '2021:08:15 00:01:00' }),
+        member('photo_1000@16-11-2024_11-24-53_thumb.jpg'),
+        member('2022-09-04_123.jpg'),
+        member('1461916431.jpg')
+    ]) {
+        assert.equal(stronger.dates.length, 1)
+        checkOrders([generic, unknown, stronger], stronger.dates[0].date, 'resolved-by-priority')
+    }
+})
+
 test('date evidence preserves both the preferred metadata and the conflicting filename', () => {
     const path = 'Phone/2022-09-04_123.jpg'
     const file = member(path, { 'EXIF:DateTimeOriginal': '2021:08:15 00:01:00.007+03:00' })

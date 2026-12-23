@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, parse, resolve } from 'node:path'
-import { dateFromFilename } from '../helpers/resolveCaptureDate.js'
+import { captureDirectoryParts, dateFromFilename } from '../helpers/resolveCaptureDate.js'
 import { resolveSources } from '../helpers/resolveSources.js'
 import { withArchiveLock } from './archiveLock.js'
-import { archiveIdentity, decodeRecord, encodeRecord } from './archivePaths.js'
+import { archiveIdentity, decodeRecord, encodeRecord, targetName } from './archivePaths.js'
 import { directory, syncDirectory } from './durableFiles.js'
 import { openJournal } from './journal.js'
 import { recoveryState } from './recovery.js'
@@ -29,10 +29,10 @@ async function canonical(path) {
 }
 
 async function copyUnique(source, folder, stats, duplicates, recovery, record, check, progress) {
-    const { name, ext } = parse(source)
+    const parsed = parse(source)
     let sha256 = duplicates?.match.sha256
     for (let i = 0; ; i++) {
-        const target = join(folder, i ? name + '_' + i + ext : basename(source))
+        const target = join(folder, targetName(parsed, i))
         // Reserve previously assigned names even if an earlier duplicate was removed.
         const previous = duplicates?.owners.get(target)
         if (previous && previous.duplicateSource !== source) continue
@@ -84,7 +84,7 @@ async function processFile(source, dest, record, dedup, recovery, check, progres
     if (['ino', 'dev', 'ctimeNs', 'mtimeNs', 'size'].some(key => stats[key] !== current[key])) {
         throw new Error('Source changed while reading metadata')
     }
-    const parts = record.capture ? record.capture.date.split('-').slice(0, 2) : ['unknown']
+    const parts = captureDirectoryParts(record.capture)
     progress?.stage('Comparing files', source)
     const match = await dedup?.index.find(source, stats)
     if (match?.source === source) {

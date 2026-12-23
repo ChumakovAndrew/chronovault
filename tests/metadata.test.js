@@ -7,7 +7,9 @@ import { crc32 } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { exiftool } from 'exiftool-vendored'
 import { readMetadata, closeMetadataReader } from '../utils/readMetadata.js'
-import { collectCaptureDates, preferredCaptureDates, resolveCaptureDate } from '../helpers/resolveCaptureDate.js'
+import {
+    collectCaptureDates, genericDateFromFilename, preferredCaptureDates, resolveCaptureDate
+} from '../helpers/resolveCaptureDate.js'
 import { describeGroupDate } from '../helpers/resolveGroupDate.js'
 import { checksum } from '../utils/checksum.js'
 import { analyzeInventory } from '../utils/inventory.js'
@@ -304,6 +306,74 @@ test('PNG retains GNOME wall time across midnight, noon and seasonal offsets', (
         'EXIF:DateTimeOriginal': '2022:03:04 12:00:00',
         'PNG:CreationTime': '2020:01:01 12:00:00'
     }).source, 'EXIF:DateTimeOriginal')
+})
+
+test('finds a separated calendar date in an arbitrary basename', () => {
+    for (const name of ['Відпочинок_2024-07-15.jpg', 'Birthday 15.07.2024.jpg',
+        'Київ_2024_07_15_edited.jpg', 'family 2024.07.15.jpg', 'Документ від 15-07-2024.pdf']) {
+        assert.equal(genericDateFromFilename(name), '2024-07-15', name)
+    }
+    assert.equal(genericDateFromFilename('/2020-01-01/album (29.02.2024).png'), '2024-02-29')
+    assert.equal(genericDateFromFilename('2024-07-15 copy 15.07.2024.png'), '2024-07-15')
+})
+
+test('generic date search rejects ambiguous, invalid, partial or conflicting dates', () => {
+    for (const name of ['photo_03-04-2024.jpg', '2020-01-01_2024-01-01.zip', '2020-01-15-2024.txt',
+        'photo_2024-02-31.jpg', '29.02.2023.png', 'photo_2024.jpg', 'report20240101.txt',
+        'id_12024-07-15.txt', 'id_2024-07-159.txt', '2024-07_15.jpg', '/2024-07-15/photo.jpg']) {
+        assert.equal(genericDateFromFilename(name), null, name)
+    }
+})
+
+test('generic search validates adjacent times without treating the clock as a date', () => {
+    for (const suffix of ['_23-59-59', 'T00:00:00', '-18-30-45', ' 112453']) {
+        assert.equal(genericDateFromFilename('family_2024-07-15' + suffix + '.jpg'), '2024-07-15')
+    }
+    for (const suffix of ['_24-00-00', 'T12:60:00', '-18-30-60', ' 256000', '_25.00.00_edited']) {
+        assert.equal(genericDateFromFilename('family_2024-07-15' + suffix + '.jpg'), null, suffix)
+    }
+})
+
+test('generic search skips dotted version numbers and adjacent Unicode digits', () => {
+    for (const name of ['v1.2024.11.16.2.txt', 'build_2024.11.16.1.zip', 'v3.15.07.2024.txt',
+        'id_９2024-07-15.jpg', 'id_2024-07-15９.jpg']) {
+        assert.equal(genericDateFromFilename(name), null, name)
+    }
+    assert.equal(genericDateFromFilename('album.2024.11.16.edited.jpg'), '2024-11-16')
+})
+
+test('generic dates remain secondary to embedded metadata and never rescue invalid known timestamps', () => {
+    const tags = { 'EXIF:DateTimeOriginal': '2021:08:15 00:01:00' }
+    const name = 'family_2024-07-15.jpg'
+    assert.equal(resolveCaptureDate(tags, name).date, '2021-08-15')
+    assert.deepEqual(collectCaptureDates(tags, name).map(item => item.source),
+        ['EXIF:DateTimeOriginal', 'GenericFileName'])
+    for (const invalid of ['photo_2024-07-15_25-00-00.jpg', '2024-02-31_123.jpg',
+        '2020-01-01_2024-01-01.zip', 'v1.2024.11.16.2.txt']) {
+        assert.equal(resolveCaptureDate({}, invalid), null, invalid)
+    }
+})
+
+test('Telegram photo and thumbnail names supply local dates without overriding EXIF', () => {
+    for (const name of ['photo_1000@16-11-2024_11-24-53.jpg', 'photo_1000@16-11-2024_11-24-53_thumb.jpg']) {
+        const filename = {
+            source: 'FileName', date: '2024-11-16', time: '11:24:53', offset: null, subsecond: null
+        }
+        assert.deepEqual(resolveCaptureDate({}, name), filename)
+        const tags = { 'EXIF:DateTimeOriginal': '2021:08:15 00:01:00' }
+        assert.equal(resolveCaptureDate(tags, name).source, 'EXIF:DateTimeOriginal')
+        assert.deepEqual(collectCaptureDates(tags, name)[1], filename)
+    }
+    assert.equal(resolveCaptureDate({}, 'photo_7@03-04-2024_00-01-02.jpg').date, '2024-04-03')
+})
+
+test('rejects malformed Telegram names, impossible dates and invalid times', () => {
+    for (const name of ['photo_1@29-02-2023_11-24-53.jpg', 'photo_1@16-11-2024_24-00-00_thumb.jpg',
+        'photo_x@16-11-2024_11-24-53.jpg', 'photo_1@16-11-2024_11-24-53_extra.jpg',
+        'photo_1@2024-11-16_11-24-53.jpg']) {
+        assert.equal(resolveCaptureDate({}, name), null, name)
+        assert.equal(genericDateFromFilename(name), null, name)
+    }
 })
 
 test('recognized basenames supply dates only as a fallback', () => {

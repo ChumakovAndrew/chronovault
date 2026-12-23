@@ -177,6 +177,25 @@ async function inspectCollection(sources, dest) {
     return groups
 }
 
+test('inventory shares a generic date while the CLI sorts individual files and records its source', async t => {
+    const { src, dest } = await setup(t)
+    const dated = 'Відпочинок_2024-07-15.txt'
+    const ambiguous = 'photo_03-04-2024.txt'
+    for (const name of [dated, ambiguous]) await writeFile(join(src, name), 'same content')
+    const groups = await inspectCollection(src, dest)
+    assert.equal(groups.length, 1)
+    assert.deepEqual(groups[0].capture, { status: 'resolved', date: '2024-07-15' })
+
+    const result = cli(src, dest)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(await readFile(join(dest, '2024', '07', dated), 'utf8'), 'same content')
+    assert.equal(await readFile(join(dest, 'unknown', ambiguous), 'utf8'), 'same content')
+    const rows = (await readFile(join(dest, 'manifest.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse)
+    const record = rows.find(row => row.source === join(src, dated))
+    assert.equal(record.capture.source, 'GenericFileName')
+    assert.equal(record.capture.date, '2024-07-15')
+})
+
 test('inventory retains all paths and the shared date across repeated dedup imports', async t => {
     const { src, dest } = await setup(t)
     const sources = [join(src, 'phone'), join(src, 'backup')]

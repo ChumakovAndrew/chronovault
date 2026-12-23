@@ -16,6 +16,7 @@ export function dateRank({ source, time }) {
     if (source === 'FileName' && time) return candidates.length
     if (source === 'FileName' || source === 'ArchiveFileName') return candidates.length + 1
     if (source === 'UnixFileName') return candidates.length + 2
+    if (source === 'GenericFileName') return candidates.length + 3
     return null
 }
 
@@ -69,6 +70,45 @@ function validDate(date, time) {
         check.toISOString().startsWith(local)
 }
 
+// Search only the basename. Look ahead so overlapping dates are checked too.
+export function genericDateFromFilename(path) {
+    return genericDateFromStem(parse(path).name)
+}
+
+function genericDateFromStem(name) {
+    // Only the Telegram parser can validate the identifier, timestamp and suffix together.
+    if (/^photo_[^@]*@/i.test(name)) return null
+    const pattern = /(?<!\p{N})(?=(\d{4}|\d{2})([._-])(\d{2})\2(\d{4}|\d{2})(?!\p{N}))/gu
+    let found = null
+    for (const match of name.matchAll(pattern)) {
+        const [, first, separator, month, last] = match
+        if (first.length === last.length) continue
+        const end = match.index + 10
+        // Reject a date embedded in a longer dotted version number.
+        if (separator === '.' && (/\d\./.test(name.slice(Math.max(0, match.index - 2), match.index)) ||
+            /\.\d/.test(name.slice(end, end + 2)))) {
+            return null
+        }
+        const [year, day] = first.length === 4 ? [first, last] : [last, first]
+        // A trailing year can mean DD-MM-YYYY or MM-DD-YYYY.
+        if (last.length === 4 && Number(day) <= 12 && day !== month) return null
+        const date = [year, month, day].join('-')
+        const clock = /^[ T_-](\d{2})([-:.]?)(\d{2})\2(\d{2})(?!\d)/i.exec(name.slice(end, end + 10))
+        const time = clock ? [clock[1], clock[3], clock[4]].join(':') : null
+        if (!validDate(date, time) || (found && found !== date)) return null
+        found = date
+    }
+    return found
+}
+
+// Both individual captures and group decisions carry a local calendar date.
+export function captureDirectoryParts(capture) {
+    const date = capture?.date
+    if (date == null) return ['unknown']
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !validDate(date)) throw new Error('Invalid capture date')
+    return date.split('-').slice(0, 2)
+}
+
 export function dateFromFilename(path) {
     const { name, ext } = parse(path)
     // Only interpret a complete numeric media basename as Unix seconds, in UTC.
@@ -84,11 +124,17 @@ export function dateFromFilename(path) {
         ?? /^(?:(?:Screenshot|IMG|VID)_)?(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_\d{3})?$/i.exec(name)
         ?? /^Screenshot_(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})_.+$/i.exec(name)
         ?? /^Screenshot (\d{4})-(\d{2})-(\d{2}) (\d{2})(\d{2})(\d{2})$/i.exec(name)
+    const telegram = /^photo_\d+@(\d{2})-(\d{2})-(\d{4})_(\d{2})-(\d{2})-(\d{2})(?:_thumb)?$/i.exec(name)
     const legacy = /^(\d{4})-(\d{2})-(\d{2})_\d+$/.exec(name)
-    const match = full ?? legacy ?? /^IMG-(\d{4})(\d{2})(\d{2})-WA\d+$/i.exec(name)
-    if (!match) return null
-    const date = match.slice(1, 4).join('-')
-    const time = full ? full.slice(4).join(':') : null
+    const match = full ?? telegram ?? legacy ?? /^IMG-(\d{4})(\d{2})(\d{2})-WA\d+$/i.exec(name)
+    if (!match) {
+        const date = genericDateFromStem(name)
+        return date ? { source: 'GenericFileName', date, time: null, subsecond: null, offset: null } : null
+    }
+    const parts = match.slice(1, 4)
+    if (telegram) parts.reverse() // Telegram exports use DD-MM-YYYY.
+    const date = parts.join('-')
+    const time = full || telegram ? match.slice(4).join(':') : null
     if (!validDate(date, time)) return null
     return { source: legacy ? 'ArchiveFileName' : 'FileName', date, time, subsecond: null, offset: null }
 }
