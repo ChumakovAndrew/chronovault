@@ -6,6 +6,8 @@ import { getArgs, help } from './helpers/args.helper.js'
 import { archive, resolveArchivePaths } from './utils/archive.js'
 import { inspectStorage } from './utils/storage.js'
 import { closeMetadataReader } from './utils/readMetadata.js'
+import { auditIntegrity } from './utils/auditIntegrity.js'
+import { printVerification } from './utils/verificationReport.js'
 
 function printStorage(label, report) {
     console.log(label + ':', report.path)
@@ -79,13 +81,14 @@ function printTopology({ sources, destination, topology }) {
 }
 
 async function run() {
+    const verifying = process.argv.includes('--verify', 2)
     const stop = new AbortController()
     const progress = createProgress()
     function interrupt(signal) {
         if (stop.signal.aborted) return
         progress?.clear()
         process.exitCode = signal === 'SIGINT' ? 130 : 143
-        console.error('Stopping after the current operation. Wait for the journals to close.')
+        console.error(verifying ? 'Verification interrupted.' : 'Stopping after the current operation. Wait for the journals to close.')
         stop.abort()
     }
     process.on('SIGINT', interrupt)
@@ -114,7 +117,13 @@ async function run() {
     }
 
     try {
-        const { sources, dest, dedup, mounts, inspect } = await getArgs(process.argv)
+        const { sources, dest, dedup, mounts, inspect, verify } = await getArgs(process.argv)
+        if (verify) {
+            console.log('Verifying archive files with SHA-256...')
+            const result = await auditIntegrity(dest, { signal: stop.signal })
+            if (!stop.signal.aborted) process.exitCode = printVerification(result)
+            return
+        }
         if (inspect) {
             const paths = await resolveArchivePaths(sources, dest)
             if (paths.failures.length) {
@@ -139,7 +148,7 @@ async function run() {
     } catch (error) {
         if (!stop.signal.aborted || error.name !== 'AbortError') {
             console.error(error.message)
-            process.exitCode = 1
+            if (!stop.signal.aborted) process.exitCode = verifying ? 2 : 1
         }
     } finally {
         await closeMetadataReader()
