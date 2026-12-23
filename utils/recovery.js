@@ -24,12 +24,12 @@ export async function recoveryState(root, archiveId) {
     if (stats) {
         if (!stats.isFile() || stats.nlink !== 1) throw new Error('Unsafe pending.json')
         const raw = JSON.parse(await readFile(path, 'utf8'))
-        if (raw.archiveId !== archiveId || !partName.test(raw.operationId + '.part') ||
+        if (raw.status !== 'moved' && (raw.archiveId !== archiveId || !partName.test(raw.operationId + '.part') ||
             !['duplicate', 'copied'].includes(raw.status) || !/^[0-9a-f]{64}$/.test(raw.sha256) ||
             (raw.status === 'duplicate' && typeof raw.originalTarget !== 'string') ||
             typeof raw.source !== 'string' || !Number.isSafeInteger(raw.bytes) || raw.bytes < 0 ||
             !/^(?:duplicates\/)?(?:unknown|\d{4}\/\d{2})\/[^/]+$/.test(raw.target) ||
-            (raw.status === 'duplicate') !== raw.target.startsWith('duplicates/')) {
+            (raw.status === 'duplicate') !== raw.target.startsWith('duplicates/'))) {
             throw new Error('Invalid pending.json')
         }
         pending = decodeRecord(root, archiveId, raw)
@@ -48,10 +48,12 @@ export async function recoveryState(root, archiveId) {
     }
 
     async function prepare(record) {
+        if (pending) throw new Error('Another archive operation is pending')
         const temp = join(folder, randomUUID() + '.part')
-        await writeNew(temp, encodeRecord(root, archiveId, record))
+        const line = encodeRecord(root, archiveId, record)
+        await writeNew(temp, line)
         await rename(temp, path)
-        pending = record
+        pending = { ...record, archiveId }
         await syncDirectory(folder)
     }
 
@@ -62,6 +64,7 @@ export async function recoveryState(root, archiveId) {
     }
 
     async function published() {
+        if (pending.status === 'moved') throw new Error('Relocation requires separate recovery')
         const parent = dirname(pending.target)
         if (await realpath(parent) !== parent) throw new Error('Unsafe recovery path')
         const temporary = join(folder, pending.operationId + '.part')

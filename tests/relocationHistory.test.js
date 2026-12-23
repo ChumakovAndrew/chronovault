@@ -1,7 +1,7 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { archive, resolveArchivePaths } from '../utils/archive.js'
@@ -12,6 +12,9 @@ import { auditArchive } from '../utils/archiveAudit.js'
 import { analyzeInventory } from '../utils/inventory.js'
 import { planOperations } from '../utils/planOperations.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
+import { recoveryState } from '../utils/recovery.js'
+import { withArchiveLock } from '../utils/archiveLock.js'
+import { recoverRelocation } from '../utils/relocationRecovery.js'
 
 after(closeMetadataReader)
 
@@ -134,4 +137,109 @@ test('invalid content and occupied destinations cannot replace the current basel
     await writeFile(path, before + encodeRecord(root, archiveId, { ...move, sha256: '0'.repeat(64) }))
     const invalid = await auditJournals(root)
     assert.throws(() => requireHistory(invalid), /does not match/)
+})
+
+async function interrupted(t, { duplicate = false, dedup = true } = {}) {
+    const { root, main, copy, archiveId } = await setup(t, dedup)
+    const empty = join(root, '..', 'empty')
+    await mkdir(empty)
+    const move = event(duplicate ? copy : main, join(root, duplicate ? 'duplicates' : '', '2024/02/photo.txt'))
+    await mkdir(dirname(move.target), { recursive: true })
+    const state = await recoveryState(root, archiveId)
+    await state.prepare(move)
+    await assert.rejects(state.prepare(move), /already|pending/)
+    const pending = join(state.folder, 'pending.json')
+    const manifest = join(root, 'manifest.jsonl')
+    const report = join(root, 'duplicates.jsonl')
+    const restart = () => archive(empty, root)
+    return { root, pending, move, manifest, report, restart, archiveId, line: encodeRecord(root, archiveId, move) }
+}
+
+test('a pending intent before the move is cancelled only after verifying the original', async t => {
+    const { root, pending, move, manifest, report, restart } = await interrupted(t, { dedup: false })
+    const before = await readFile(manifest)
+    const audit = await auditIntegrity(root)
+    assert.equal(audit.pending, true)
+    assert.equal(audit.files[0].status, 'unverified')
+    assert.equal(JSON.parse(await readFile(pending)).status, 'moved')
+    await restart()
+    assert.deepEqual(await readFile(manifest), before)
+    assert.equal(await readFile(move.previousTarget, 'utf8'), 'same')
+    for (const path of [pending, report, move.target]) await assert.rejects(readFile(path), { code: 'ENOENT' })
+})
+
+for (const stage of ['before-journals', 'report-only', 'manifest-only', 'torn-manifest', 'both']) {
+    test('restart reconciles a moved file exactly once at ' + stage, async t => {
+        const { root, pending, move, manifest, report, line, restart } = await interrupted(t, {
+            duplicate: stage === 'manifest-only' || stage === 'torn-manifest'
+        })
+        await rename(move.previousTarget, move.target)
+        if (['report-only', 'torn-manifest', 'both'].includes(stage)) await appendFile(report, line)
+        if (['manifest-only', 'both'].includes(stage)) await appendFile(manifest, line)
+        if (stage === 'torn-manifest') await appendFile(manifest, line.slice(0, 40))
+        await restart()
+        await restart()
+        await assert.rejects(readFile(pending), { code: 'ENOENT' })
+        for (const path of [manifest, report]) {
+            const rows = (await readFile(path, 'utf8')).trim().split('\n').map(JSON.parse)
+            assert.deepEqual(rows.filter(row => row.operationId === move.operationId), [JSON.parse(line)])
+        }
+        const audit = await auditIntegrity(root)
+        assert.equal(audit.files.length, 2)
+        assert.ok(audit.files.every(file => file.status === 'verified'))
+        assert.deepEqual(audit.missing, [])
+        assert.deepEqual(audit.journals.conflicts, [])
+    })
+}
+
+test('ambiguous, missing, replaced or linked files leave the intent and history intact', async t => {
+    const { pending, move, manifest, report, restart } = await interrupted(t)
+    const snapshot = () => Promise.all([pending, manifest, report].map(path => readFile(path)))
+    const before = await snapshot()
+    await writeFile(move.target, 'same')
+    await assert.rejects(restart(), /Ambiguous relocation/)
+    assert.equal(await readFile(move.previousTarget, 'utf8'), 'same')
+    assert.equal(await readFile(move.target, 'utf8'), 'same')
+    await rm(move.target)
+    await rm(move.previousTarget)
+    await assert.rejects(restart(), /Ambiguous relocation/)
+    await writeFile(move.target, 'else')
+    await assert.rejects(restart(), /checksum mismatch/)
+    assert.equal(await readFile(move.target, 'utf8'), 'else')
+    await rm(move.target)
+    await symlink(manifest, move.target)
+    await assert.rejects(restart(), /Unsafe relocation file/)
+    assert.deepEqual(await snapshot(), before)
+})
+
+test('a conflicting recorded move prevents replay into the other journal', async t => {
+    const { root, pending, move, archiveId, manifest, report, restart } = await interrupted(t)
+    await rename(move.previousTarget, move.target)
+    await appendFile(report, encodeRecord(root, archiveId, { ...move, reason: 'different' }))
+    const before = await readFile(manifest)
+    await assert.rejects(restart(), /Conflicting relocation ID/)
+    assert.deepEqual(await readFile(manifest), before)
+    assert.equal(JSON.parse(await readFile(pending)).operationId, move.operationId)
+})
+
+test('a storage failure during recovery preserves the intent and retry appends only the missing event', async t => {
+    const { root, pending, move, archiveId, manifest, report, restart, line } = await interrupted(t)
+    await rename(move.previousTarget, move.target)
+    const before = await readFile(manifest)
+    async function check() {
+        if ((await readFile(report, 'utf8')).endsWith(line)) {
+            throw Object.assign(new Error('Drive disconnected'), { code: 'ENODEV' })
+        }
+    }
+    await assert.rejects(withArchiveLock(root, async () => {
+        const recovery = await recoveryState(root, archiveId)
+        await recoverRelocation(root, archiveId, recovery, check)
+    }), { code: 'ENODEV' })
+    assert.equal(JSON.parse(await readFile(pending)).operationId, move.operationId)
+    assert.deepEqual(await readFile(manifest), before)
+    const saved = await readFile(report)
+    await restart()
+    assert.deepEqual(await readFile(report), saved)
+    assert.equal(await readFile(manifest, 'utf8'), before.toString() + line)
+    await assert.rejects(readFile(pending), { code: 'ENOENT' })
 })

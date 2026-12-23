@@ -10,6 +10,7 @@ import { occupiedNames } from './planTargets.js'
 import { directory, syncDirectory } from './durableFiles.js'
 import { openJournal } from './journal.js'
 import { recoveryState } from './recovery.js'
+import { recoverRelocation } from './relocationRecovery.js'
 import { availableBytes, monitorStorage, rethrowStorageError } from './storage.js'
 import { checksum } from './checksum.js'
 import { createDuplicateIndex } from './duplicateIndex.js'
@@ -198,6 +199,9 @@ async function runArchive(dest, sources, failures, dedup, signal, storage, progr
     await storage.check()
     const archiveId = await archiveIdentity(dest)
     const recovery = await recoveryState(dest, archiveId)
+    if (recovery.pending?.status === 'moved') {
+        await recoverRelocation(dest, archiveId, recovery, () => storage.check())
+    }
     const pending = recovery.pending
     const main = await openJournal(dest, 'manifest.jsonl', 'archiver-v1', archiveId, pending?.operationId)
     const manifest = main.file

@@ -30,7 +30,7 @@ function decodeEntry(root, archiveId, row, report) {
     return { path, source, bytes: BigInt(row.bytes), sha256: row.sha256, originalTarget: decoded.originalTarget }
 }
 
-async function inspectJournal(root, archiveId, report, signal) {
+async function inspectJournal(root, archiveId, report, signal, relocation) {
     const name = report ? 'duplicates.jsonl' : 'manifest.jsonl'
     const format = report ? 'archiver-duplicates-v1' : 'archiver-v1'
     const history = createRelocationHistory(root, report)
@@ -39,6 +39,9 @@ async function inspectJournal(root, archiveId, report, signal) {
         issues.push({ code, line })
     }
     function visit(row, line) {
+        if (relocation && row.operationId === relocation.operationId && row.status !== 'moved') {
+            throw new Error('Relocation ID belongs to another operation')
+        }
         if (row.status === 'moved') {
             history.move(decodeRecord(root, archiveId, row))
             return
@@ -52,6 +55,9 @@ async function inspectJournal(root, archiveId, report, signal) {
     }
     try {
         const present = await visitJournal(root, name, format, archiveId, visit, signal, issue)
+        // Simulate the missing append before recovery changes either journal.
+        // Replaying an existing move also checks that its full signature agrees.
+        if (present && relocation) history.move(relocation)
         const status = !present ? 'missing' : issues.length ? 'incomplete' : 'ok'
         return { name, status, entries: history.entries, issues, sharedMoves: history.sharedMoves }
     } catch (error) {
@@ -78,14 +84,29 @@ export function requireHistory({ manifest, duplicates, conflicts }) {
 
 // Journal paths are lookup keys only. Never open a path supplied by a record.
 export async function auditJournals(dest, { signal } = {}) {
+    return readHistory(dest, signal)
+}
+
+export async function previewRecoveredHistory(root, relocation) {
+    const result = await readHistory(root, undefined, relocation)
+    requireHistory(result)
+    const entry = result.manifest.entries.get(relocation.target)
+    if (result.archiveId !== relocation.archiveId || !entry || entry.sha256 !== relocation.sha256 ||
+        entry.bytes !== BigInt(relocation.bytes) || result.manifest.entries.has(relocation.previousTarget)) {
+        throw new Error('Relocation does not match archive history')
+    }
+    return result
+}
+
+async function readHistory(dest, signal, relocation) {
     signal?.throwIfAborted()
     const root = resolve(dest)
     const check = await monitorArchive(root)
     const archiveId = await readArchiveIdentity(root, signal)
     await check()
-    const manifest = await readManifest(root, archiveId, signal)
+    const manifest = await inspectJournal(root, archiveId, false, signal, relocation)
     await check()
-    const duplicates = await inspectJournal(root, archiveId, true, signal)
+    const duplicates = await inspectJournal(root, archiveId, true, signal, relocation)
     await check()
     signal?.throwIfAborted()
     const conflicts = new Set()
