@@ -32,6 +32,20 @@ async function inspectMove(root, { previousTarget, target }) {
     return { path: before ? previousTarget : target, stats }
 }
 
+// Sync the published path before recording it, keeping the same order on recovery.
+export async function commitRelocation(move, line, main, report, shared, check) {
+    await syncDirectory(dirname(move.target))
+    await syncDirectory(dirname(move.previousTarget))
+    if (shared) {
+        if (!report) throw new Error('Missing duplicate journal for relocation')
+        if (!report.logged) await report.file.writeFile(line)
+        await report.file.sync()
+        await check()
+    }
+    if (!main.logged) await main.file.writeFile(line)
+    await main.file.sync()
+}
+
 // Called only under the archive lock. Reconcile the journals, never move or delete user data.
 export async function recoverRelocation(root, archiveId, recovery, check) {
     const move = recovery.pending
@@ -60,16 +74,7 @@ export async function recoverRelocation(root, archiveId, recovery, check) {
         if (path === move.previousTarget) {
             if (main.logged || report?.logged) throw new Error('Recorded relocation still at original path')
         } else {
-            await syncDirectory(dirname(move.target))
-            await syncDirectory(dirname(move.previousTarget))
-            if (history.manifest.sharedMoves.has(move.operationId)) {
-                if (!report) throw new Error('Missing duplicate journal for relocation')
-                if (!report.logged) await report.file.writeFile(line)
-                await report.file.sync()
-                await check()
-            }
-            if (!main.logged) await main.file.writeFile(line)
-            await main.file.sync()
+            await commitRelocation(move, line, main, report, history.manifest.sharedMoves.has(move.operationId), check)
         }
     } finally {
         try {
