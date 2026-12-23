@@ -135,6 +135,14 @@ async function verify({ path, dev, ino }) {
     }
 }
 
+// An audit only needs a stable existing directory, including on read-only media.
+export async function monitorArchive(path) {
+    const stats = await lstat(path, { bigint: true })
+    if (!stats.isDirectory()) throw new Error('Expected an archive directory: ' + path)
+    const root = { path, dev: stats.dev, ino: stats.ino }
+    return () => verify(root)
+}
+
 async function existingParent(dest) {
     let parent = dest
     while (parent !== '/') {
