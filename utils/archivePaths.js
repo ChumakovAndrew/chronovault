@@ -6,8 +6,13 @@ import { directory, syncDirectory, writeNew } from './durableFiles.js'
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 const targetFields = ['target', 'originalTarget', 'duplicateTarget']
+
 const reserved = new Set(['.archiver', 'duplicates.jsonl', 'manifest.jsonl'])
 const temporary = /^\.[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.part$/i
+
+export function targetName({ base, name, ext }, suffix) {
+    return suffix ? name + '_' + suffix + ext : base
+}
 
 export function isArchiveEntry(entry, atRoot, includeDuplicates = false) {
     if (atRoot && reserved.has(entry.name)) return false

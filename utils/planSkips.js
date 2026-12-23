@@ -4,9 +4,25 @@ import { unchanged } from './checksum.js'
 import { visitJournal } from './journal.js'
 
 // Only paths from the hashed inventory may be inspected. Journal paths are lookup keys.
-export async function planSkips(dest, groups, { check, signal }) {
+export async function planSkips(dest, groups, options) {
+    return (await planHistory(dest, groups, options)).skips
+}
+
+export async function planHistory(dest, groups, { check, signal }) {
     signal?.throwIfAborted()
     await check()
+    // Check the archive root before looking up any journal through it.
+    const root = await lstat(dest).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+    })
+    signal?.throwIfAborted()
+    if (!root) {
+        if (groups.some(group => group.members.some(file => file.origin !== 'source'))) {
+            throw new Error('Archive disappeared after inventory')
+        }
+        return { skips: new Map(), owners: new Map() }
+    }
+    if (!root.isDirectory()) throw new Error('Unsafe directory ' + dest)
     const archiveId = await readArchiveIdentity(dest, signal)
     const targets = new Map()
     for (const group of groups) {
@@ -29,8 +45,10 @@ export async function planSkips(dest, groups, { check, signal }) {
         const { source, target } = decodeRecord(dest, archiveId, row)
         assign(row, 'archive', source, target)
     }, signal)
+    const owners = new Map()
     await visitJournal(dest, 'duplicates.jsonl', 'archiver-duplicates-v1', archiveId, row => {
         const { duplicateSource, duplicateTarget } = decodeRecord(dest, archiveId, row)
+        if (duplicateTarget) owners.set(duplicateTarget, duplicateSource)
         assign(row, 'duplicate', duplicateSource, duplicateTarget)
     }, signal)
 
@@ -58,5 +76,5 @@ export async function planSkips(dest, groups, { check, signal }) {
     }
     await check()
     signal?.throwIfAborted()
-    return skips
+    return { skips, owners }
 }

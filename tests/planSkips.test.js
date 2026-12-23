@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { archive, resolveArchivePaths } from '../utils/archive.js'
 import { collectInventory, groupByContent, hashCandidates } from '../utils/inventory.js'
 import { planSkips } from '../utils/planSkips.js'
+import { planTargets } from '../utils/planTargets.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
 
 after(closeMetadataReader)
@@ -48,6 +49,16 @@ test('finds the correct duplicate beyond a free suffix and keeps new source path
     assert.deepEqual(await planSkips(dest, groups, options), expected)
     groups[0].members.reverse()
     assert.deepEqual(await planSkips(dest, groups, options), expected)
+
+    // The new source has priority, but the deleted name still belongs to its previous owner.
+    const roots = { dest, sources: [...sources].reverse() }
+    const plan = await planTargets(roots, groups, options)
+    assert.deepEqual(plan.skips, expected)
+    assert.deepEqual(plan.targets, new Map([
+        [join(sources[2], 'photo.txt'), join(duplicates, 'photo_1.txt')],
+        [join(sources[4], 'photo.txt'), join(duplicates, 'photo_3.txt')]
+    ]))
+    await assert.rejects(readFile(join(duplicates, 'photo_1.txt')), { code: 'ENOENT' })
 })
 
 test('does not invent ownership for missing journals or create a new archive', async t => {
