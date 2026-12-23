@@ -101,6 +101,14 @@ function genericDateFromStem(name) {
     return found
 }
 
+// Both individual captures and group decisions carry a local calendar date.
+export function captureDirectoryParts(capture) {
+    const date = capture?.date
+    if (date == null) return ['unknown']
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !validDate(date)) throw new Error('Invalid capture date')
+    return date.split('-').slice(0, 2)
+}
+
 export function dateFromFilename(path) {
     const { name, ext } = parse(path)
     // Only interpret a complete numeric media basename as Unix seconds, in UTC.

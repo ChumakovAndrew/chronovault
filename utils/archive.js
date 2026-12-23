@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, parse, resolve } from 'node:path'
-import { dateFromFilename } from '../helpers/resolveCaptureDate.js'
+import { captureDirectoryParts, dateFromFilename } from '../helpers/resolveCaptureDate.js'
 import { resolveSources } from '../helpers/resolveSources.js'
 import { withArchiveLock } from './archiveLock.js'
 import { archiveIdentity, decodeRecord, encodeRecord } from './archivePaths.js'
@@ -84,7 +84,7 @@ async function processFile(source, dest, record, dedup, recovery, check, progres
     if (['ino', 'dev', 'ctimeNs', 'mtimeNs', 'size'].some(key => stats[key] !== current[key])) {
         throw new Error('Source changed while reading metadata')
     }
-    const parts = record.capture ? record.capture.date.split('-').slice(0, 2) : ['unknown']
+    const parts = captureDirectoryParts(record.capture)
     progress?.stage('Comparing files', source)
     const match = await dedup?.index.find(source, stats)
     if (match?.source === source) {
