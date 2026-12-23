@@ -41,7 +41,10 @@ export function findMountPoint(path, mountinfo) {
 
 // deviceId is the filesystem's major:minor, not a physical drive identifier.
 export function inspectMount(path, mountinfo) {
-    const mounts = mountPoints(mountinfo)
+    return mountDetails(path, mountPoints(mountinfo))
+}
+
+function mountDetails(path, mounts) {
     const mountPoint = closestMount(resolve(path), mounts)
     if (!mountPoint) return undefined
     const line = mounts.get(mountPoint)
@@ -79,13 +82,35 @@ export function checkMounts(paths, required, mountinfo) {
     }
 }
 
-export async function inspectSpace(path) {
+async function measureSpace(path) {
     const { blocks, bfree, bavail, bsize } = await statfs(path, { bigint: true })
     // Reserved blocks are free but may be unavailable to ordinary users.
     return {
+        blockSize: bsize,
         totalBytes: blocks * bsize,
         usedBytes: (blocks - bfree) * bsize,
         availableBytes: bavail * bsize
+    }
+}
+
+export async function inspectSpace(path) {
+    const { totalBytes, usedBytes, availableBytes } = await measureSpace(path)
+    return { totalBytes, usedBytes, availableBytes }
+}
+
+// Take one mount snapshot for the plan and measure each existing parent only once.
+export async function createSpaceProbe() {
+    const mounts = mountPoints(await readFile('/proc/self/mountinfo', 'utf8'))
+    const measurements = new Map()
+    return async function probe(folder) {
+        const parent = await existingParent(folder)
+        if (!measurements.has(parent)) {
+            if (!(await lstat(parent)).isDirectory()) throw new Error('Expected a directory: ' + parent)
+            const mount = mountDetails(parent, mounts)
+            if (!mount) throw new Error('No mount point found for ' + parent)
+            measurements.set(parent, { ...mount, ...await measureSpace(parent) })
+        }
+        return measurements.get(parent)
     }
 }
 
