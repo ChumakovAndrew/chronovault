@@ -62,26 +62,32 @@ export async function planTargets(roots, groups, options) {
     const { skips, owners } = await planHistory(dest, groups, options)
     const directories = createDirectoryPlanner(roots)
     const order = new Map(sources.map((root, index) => [root, index]))
-    const folders = new Map()
+    const entries = []
     for (const group of groups) {
-        const plan = directories(group)
+        // A skipped source may only have a surviving duplicate. It cannot supply a new main copy.
+        const members = group.members.filter(file => file.origin !== 'source' || !skips.has(file.path))
+        const plan = directories({ ...group, members })
         for (const file of group.members) {
-            if (file.origin !== 'source' || skips.has(file.path)) continue
-            const folder = plan.directories.get(file.path)
-            if (!folders.has(folder)) folders.set(folder, [])
-            folders.get(folder).push(file)
+            if (file.origin !== 'source') continue
+            entries.push({ file, group, primary: plan.primary, folder: plan.directories.get(file.path) })
         }
+    }
+    // Use one stable order for both filename allocation and eventual operations.
+    entries.sort(({ file: a }, { file: b }) => order.get(a.root) - order.get(b.root) ||
+        (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    const folders = new Map()
+    for (const { file, folder } of entries) {
+        if (skips.has(file.path)) continue
+        if (!folders.has(folder)) folders.set(folder, [])
+        folders.get(folder).push(file)
     }
     const targets = new Map()
     for (const folder of [...folders.keys()].sort()) {
         options.signal?.throwIfAborted()
         await options.check()
-        const files = folders.get(folder)
-        files.sort((a, b) => order.get(a.root) - order.get(b.root) ||
-            (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-        reserve(folder, files, await occupiedNames(dest, folder), owners, targets)
+        reserve(folder, folders.get(folder), await occupiedNames(dest, folder), owners, targets)
     }
     await options.check()
     options.signal?.throwIfAborted()
-    return { targets, skips }
+    return { targets, skips, entries }
 }
