@@ -1,7 +1,7 @@
-import { constants } from 'node:fs'
-import { lstat, open, readdir } from 'node:fs/promises'
+import { lstat, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { decodeRecord, isArchiveEntry } from './archivePaths.js'
+import { isArchiveEntry } from './archivePaths.js'
+import { readManifest } from './auditJournals.js'
 import { checksum, unchanged } from './checksum.js'
 
 async function inspect(path) {
@@ -13,27 +13,13 @@ async function inspect(path) {
 }
 
 // Only use the manifest to prioritize candidates. Never open a path supplied by a record.
-async function loadHints(root, files, archiveId) {
-    const path = join(root, 'manifest.jsonl')
-    if (!(await inspect(path))?.isFile()) return
-    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
-    try {
-        for await (const line of file.readLines()) {
-            let row
-            try {
-                row = JSON.parse(line)
-            } catch {
-                continue // A partial record cannot establish a match.
-            }
-            if (row?.status !== 'copied' || typeof row.target !== 'string') continue
-            const entry = files.get(decodeRecord(root, archiveId, row).target)
-            if (entry && /^[a-f0-9]{64}$/.test(row.sha256)) {
-                entry.hint = row.sha256
-                entry.source = typeof row.source === 'string' ? row.source : null
-            }
+function loadHints(files, entries) {
+    for (const [path, row] of entries) {
+        const entry = files.get(path)
+        if (entry && !row.originalTarget) {
+            entry.hint = row.sha256
+            entry.source = row.source
         }
-    } finally {
-        await file.close()
     }
 }
 
@@ -43,7 +29,7 @@ function group(map, key) {
 }
 
 // One index per sequential archive run. Keep the archive tree stable during the run.
-export async function createDuplicateIndex(destination, archiveId) {
+export async function createDuplicateIndex(destination, archiveId, manifest) {
     const root = resolve(destination)
     const files = new Map()
     const sizes = new Map()
@@ -63,7 +49,7 @@ export async function createDuplicateIndex(destination, archiveId) {
 
     if (!(await lstat(root)).isDirectory()) throw new Error('Expected archive directory')
     await scan(root)
-    await loadHints(root, files, archiveId)
+    loadHints(files, (manifest ?? await readManifest(root, archiveId)).entries)
     for (const entry of files.values()) {
         group(sizes, entry.size).add(entry)
         if (entry.hint) group(hashes, entry.hint).add(entry)

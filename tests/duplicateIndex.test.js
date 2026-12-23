@@ -8,6 +8,7 @@ import { copyFileSafe } from '../utils/copyFileSafe.js'
 import { checksum } from '../utils/checksum.js'
 
 const archiveId = '11111111-0000-4000-8000-000000000000'
+const header = '{"format":"archiver-v1"}\n'
 
 async function setup(t) {
     const dir = await mkdtemp(join(tmpdir(), 'dedup-'))
@@ -19,7 +20,7 @@ async function setup(t) {
     await writeFile(source, 'photo')
     const stats = await lstat(source, { bigint: true })
     const sha256 = await checksum(source)
-    const row = { source: '/camera/old.png', archiveId, target: '2024/02/camera.png', sha256, status: 'copied' }
+    const row = { source: '/camera/old.png', archiveId, target: '2024/02/camera.png', sha256, bytes: 5, status: 'copied' }
     const manifest = join(root, 'manifest.jsonl')
     return { root, source, stats, target, row, manifest }
 }
@@ -36,7 +37,7 @@ test('matches a renamed file and preserves original provenance across skips', as
     const { root, source, stats, target, row, manifest } = await setup(t)
     await writeFile(target, 'photo')
     const skip = { ...row, source, status: 'skipped' }
-    await writeFile(manifest, [JSON.stringify(row), JSON.stringify(skip), '{"partial":'].join('\n'))
+    await writeFile(manifest, header + [JSON.stringify(row), JSON.stringify(skip), '{"partial":'].join('\n'))
     const index = await createDuplicateIndex(root, archiveId)
     assert.deepEqual(await index.find(source, stats), { source: row.source, target, sha256: row.sha256 })
     await writeFile(target, 'other')
@@ -46,9 +47,9 @@ test('matches a renamed file and preserves original provenance across skips', as
 test('stale hash cannot cause a false positive or hide a new match', async t => {
     const { root, source, stats, target, row, manifest } = await setup(t)
     await writeFile(target, 'other')
-    await writeFile(manifest, JSON.stringify(row))
+    await writeFile(manifest, header + JSON.stringify(row) + '\n')
     assert.equal(await (await createDuplicateIndex(root, archiveId)).find(source, stats), null)
-    await writeFile(manifest, JSON.stringify({ ...row, sha256: await checksum(target) }))
+    await writeFile(manifest, header + JSON.stringify({ ...row, sha256: await checksum(target) }) + '\n')
     await writeFile(target, 'photo')
     const index = await createDuplicateIndex(root, archiveId)
     assert.deepEqual(await index.find(source, stats), { source: null, target, sha256: row.sha256 })
@@ -73,7 +74,7 @@ test('excludes reports, duplicates, temporary files and links', async t => {
     await writeFile(join(root, '.12345678-abcd-1234-5678-123456789abc.part'), 'photo')
     await symlink(copy, target)
     await symlink(duplicates, join(root, 'linked'))
-    await writeFile(manifest, JSON.stringify({ ...row, target: 'duplicates/photo' }))
+    await writeFile(manifest, header + JSON.stringify({ ...row, target: 'duplicates/photo' }) + '\n')
     assert.equal(await (await createDuplicateIndex(root, archiveId)).find(source, stats), null)
 })
 

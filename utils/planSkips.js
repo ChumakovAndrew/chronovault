@@ -1,7 +1,6 @@
 import { lstat } from 'node:fs/promises'
-import { decodeRecord, readArchiveIdentity } from './archivePaths.js'
+import { auditJournals, requireHistory } from './auditJournals.js'
 import { unchanged } from './checksum.js'
-import { visitJournal } from './journal.js'
 
 // Only paths from the hashed inventory may be inspected. Journal paths are lookup keys.
 export async function planSkips(dest, groups, options) {
@@ -23,7 +22,8 @@ export async function planHistory(dest, groups, { check, signal }) {
         return { skips: new Map(), owners: new Map() }
     }
     if (!root.isDirectory()) throw new Error('Unsafe directory ' + dest)
-    const archiveId = await readArchiveIdentity(dest, signal)
+    const history = await auditJournals(dest, { signal })
+    requireHistory(history)
     const targets = new Map()
     for (const group of groups) {
         if (!group.sha256 || !group.members.some(file => file.origin === 'source')) continue
@@ -32,25 +32,13 @@ export async function planHistory(dest, groups, { check, signal }) {
         }
     }
 
-    // A later assignment supersedes the previous owner, even if the new hash is stale.
-    function assign(row, origin, source, target) {
-        const entry = targets.get(target)
-        if (entry?.file.origin !== origin) return
-        const matches = row.sha256 === entry.group.sha256 &&
-            Number.isSafeInteger(row.bytes) && BigInt(row.bytes) === entry.group.size
-        entry.source = matches ? source : null
-    }
-    await visitJournal(dest, 'manifest.jsonl', 'archiver-v1', archiveId, row => {
-        if (row.status !== 'copied') return
-        const { source, target } = decodeRecord(dest, archiveId, row)
-        assign(row, 'archive', source, target)
-    }, signal)
     const owners = new Map()
-    await visitJournal(dest, 'duplicates.jsonl', 'archiver-duplicates-v1', archiveId, row => {
-        const { duplicateSource, duplicateTarget } = decodeRecord(dest, archiveId, row)
-        if (duplicateTarget) owners.set(duplicateTarget, duplicateSource)
-        assign(row, 'duplicate', duplicateSource, duplicateTarget)
-    }, signal)
+    for (const [path, row] of history.duplicates.entries) owners.set(path, row.source)
+    for (const [path, entry] of targets) {
+        const journal = entry.file.origin === 'archive' ? history.manifest : history.duplicates
+        const row = journal.entries.get(path)
+        if (row?.sha256 === entry.group.sha256 && row.bytes === entry.group.size) entry.source = row.source
+    }
 
     const skips = new Map()
     for (const group of groups) {

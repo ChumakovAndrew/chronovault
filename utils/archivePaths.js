@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { directory, syncDirectory, writeNew } from './durableFiles.js'
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
-const targetFields = ['target', 'originalTarget', 'duplicateTarget']
+const targetFields = ['target', 'originalTarget', 'duplicateTarget', 'previousTarget']
 
 const reserved = new Set(['.archiver', 'duplicates.jsonl', 'manifest.jsonl'])
 const temporary = /^\.[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.part$/i
@@ -116,6 +116,7 @@ export function encodeRecord(root, archiveId, record) {
     for (const key of targetFields) {
         if (row[key] != null) row[key] = checked(relative(root, row[key]))
     }
+    if (row.status === 'moved') validateJournalRecord(archiveId, row)
     return JSON.stringify(row) + '\n'
 }
 
@@ -127,6 +128,18 @@ export function validateJournalRecord(archiveId, record) {
         if (path == null) continue
         if (typeof path !== 'string' || isAbsolute(path)) throw new Error('Expected a relative path in the journal')
         checked(path)
+    }
+    if (record.status === 'moved') {
+        const { previousTarget, target, operationId, sha256, bytes, reason, movedAt } = record
+        const layout = /^(?:duplicates\/)?(?:unknown|\d{4}\/(?:0[1-9]|1[0-2]))\/[^/]+$/
+        if (typeof operationId !== 'string' || !uuid.test(operationId) ||
+            typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256) ||
+            !Number.isSafeInteger(bytes) || bytes < 0 || typeof reason !== 'string' || !reason.trim() ||
+            typeof movedAt !== 'string' || !Number.isFinite(Date.parse(movedAt)) ||
+            !layout.test(previousTarget) || !layout.test(target) || previousTarget === target ||
+            previousTarget.startsWith('duplicates/') !== target.startsWith('duplicates/')) {
+            throw new Error('Invalid relocation record')
+        }
     }
 }
 
