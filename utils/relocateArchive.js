@@ -127,7 +127,7 @@ async function publish(root, { move, file }, recovery, lock, check, signal) {
 }
 
 // Internal executor for an approved preview. No prompt or CLI dispatch in this layer.
-export async function relocateArchive(plan, { signal, recoveryId } = {}) {
+export async function relocateArchive(plan, { signal, recoveryId, afterMoves } = {}) {
     signal?.throwIfAborted()
     const { root, pending } = plan.integrity
     const check = await monitorArchive(root)
@@ -166,7 +166,6 @@ export async function relocateArchive(plan, { signal, recoveryId } = {}) {
                 }
                 await recovery.finish()
             }
-            return moves.length
         } finally {
             try {
                 await report?.file.close()
@@ -174,5 +173,12 @@ export async function relocateArchive(plan, { signal, recoveryId } = {}) {
                 await main.file.close()
             }
         }
+        // Keep other writers out until the caller finishes checking the durable journals.
+        if (afterMoves) {
+            await check()
+            await afterMoves(moves.length)
+            await check()
+        }
+        return moves.length
     })
 }

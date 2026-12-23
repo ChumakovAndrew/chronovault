@@ -138,7 +138,7 @@ async function run() {
         console.log(dryRun ? 'Previewing archive reorganization (dry run)...' : 'Preparing archive reorganization...')
         const plan = await previewReorganization(dest, options)
         stop.signal.throwIfAborted()
-        process.exitCode = printReorganization(plan, dryRun)
+        process.exitCode = printReorganization(plan, dryRun ? 'dry-run' : 'preview')
         if (dryRun) return
         if (plan.integrity.pending) {
             const { root, journals } = plan.integrity
@@ -165,8 +165,19 @@ async function run() {
             console.log('Reorganization cancelled. No files were changed.')
             return
         }
-        const moved = await relocateArchive(plan, options)
-        console.log('Moves completed:', moved)
+        await relocateArchive(plan, {
+            ...options,
+            async afterMoves(moved) {
+                console.log('Moves completed:', moved)
+                console.log('Rechecking the entire archive (SHA-256, journals and folders)...')
+                const remaining = await previewReorganization(dest, options)
+                stop.signal.throwIfAborted()
+                if (remaining.integrity.journals.archiveId !== plan.integrity.journals.archiveId) {
+                    throw new Error('Archive identity changed during final check')
+                }
+                process.exitCode = printReorganization(remaining, 'final')
+            }
+        })
     }
 
     try {

@@ -122,7 +122,7 @@ test('CLI previews the exact move for a newly dated group twice without writing 
         assert.match(result.stdout, /MOVE ".*unknown\/family.txt" -> ".*2022\/09\/family.txt"/)
         assert.match(result.stdout, /Group date 2022-09-04/)
         assert.match(result.stdout, /Moves: 1 .* Skipped: 1 .* Review: 0/)
-        assert.doesNotMatch(result.stdout, /yes\/no/)
+        assert.doesNotMatch(result.stdout, /yes\/no|Rechecking/)
         assert.equal(cli('-dest', root, '--dry-run', '--organize').stdout, result.stdout)
         assert.deepEqual(await snapshot(root), before)
     } finally {
@@ -153,7 +153,7 @@ test('decline, invalid input and EOF keep all files and journals intact', async 
         const result = organize(root, input)
         assert.equal(result.status, 0, result.stderr + result.stdout)
         assert.match(result.stdout, /MOVE .*family.txt[\s\S]*yes\/no[\s\S]*cancelled/)
-        assert.doesNotMatch(result.stdout, /Dry run only/)
+        assert.doesNotMatch(result.stdout, /Dry run only|Rechecking/)
         assert.deepEqual(await snapshot(root), before)
     }
 })
@@ -167,7 +167,7 @@ test('confirmation applies only the displayed moves and the next run needs no co
     assert.equal(result.status, 1, result.stderr + result.stdout)
     assert.equal(result.stdout.match(/^MOVE .*/m)[0], preview.stdout.match(/^MOVE .*/m)[0])
     assert.match(result.stdout, /REVIEW .*manual.txt/)
-    assert.match(result.stdout, /Moves completed: 1/)
+    assert.match(result.stdout, /Moves completed: 1[\s\S]*Rechecking[\s\S]*Remaining moves: 0 \| Review: 1/)
     assert.equal(await readFile(manual, 'utf8'), 'unregistered')
     assert.equal(await readFile(join(root, '2022/09/family.txt'), 'utf8'), 'same')
     await assert.rejects(readFile(join(root, 'unknown/family.txt')), { code: 'ENOENT' })
@@ -175,31 +175,85 @@ test('confirmation applies only the displayed moves and the next run needs no co
     const repeat = organize(root, '')
     assert.equal(repeat.status, 0, repeat.stderr)
     assert.match(repeat.stdout, /No moves to apply/)
-    assert.doesNotMatch(repeat.stdout, /yes\/no/)
+    assert.doesNotMatch(repeat.stdout, /yes\/no|Rechecking/)
     assert.equal(cli('--verify', '-dest', root).status, 0)
 })
 
-test('a target created while waiting for confirmation is preserved', async t => {
+test('a successful move is followed by a fresh check of both original and duplicate', async t => {
     const root = await datedArchive(t)
+    const result = organize(root, 'yes\n')
+    assert.equal(result.status, 0, result.stderr + result.stdout)
+    const final = result.stdout.split('Rechecking the entire archive')[1]
+    assert.match(final, /Files hashed: 2\nVerified: 2/)
+    assert.match(final, /Verification passed.\nRemaining moves: 0 \| Review: 0/)
+    assert.doesNotMatch(final, /yes\/no|SKIP/)
+})
+
+async function confirmAfter(root, change) {
     const child = spawn(executable, ['--organize', '-dest', root], { timeout: 15000 })
     const closed = once(child, 'close')
     let output = ''
     let error = ''
     child.stderr.on('data', chunk => { error += chunk })
-    const folder = join(root, '2022/09')
-    const target = join(folder, 'family.txt')
     for await (const chunk of child.stdout) {
         output += chunk
         if (output.includes('yes/no') && !child.stdin.writableEnded) {
-            await mkdir(folder, { recursive: true })
-            await writeFile(target, 'other')
+            await change()
             child.stdin.end('yes\n')
         }
     }
-    assert.deepEqual(await closed, [2, null])
+    const [status, signal] = await closed
+    assert.equal(signal, null)
+    return { status, output, error }
+}
+
+test('a target created while waiting for confirmation is preserved', async t => {
+    const root = await datedArchive(t)
+    const folder = join(root, '2022/09')
+    const target = join(folder, 'family.txt')
+    const { status, output, error } = await confirmAfter(root, async () => {
+        await mkdir(folder, { recursive: true })
+        await writeFile(target, 'other')
+    })
+    assert.equal(status, 2)
+    assert.doesNotMatch(output, /Rechecking/)
     assert.match(error, /already exists/)
     assert.equal(await readFile(target, 'utf8'), 'other')
     assert.equal(await readFile(join(root, 'unknown/family.txt'), 'utf8'), 'same')
+})
+
+test('the final check detects changed content outside the approved move group', async t => {
+    const root = await datedArchive(t)
+    const src = join(root, '..', 'other')
+    await mkdir(src)
+    await writeFile(join(src, 'notes.txt'), 'abcd')
+    await archive(src, root, undefined, { dedup: true })
+    const result = await confirmAfter(root, () => writeFile(join(root, 'unknown/notes.txt'), 'dcba'))
+    assert.equal(result.status, 1, result.error + result.output)
+    assert.match(result.output, /Moves completed: 1[\s\S]*modified .*notes.txt[\s\S]*Files hashed: 3/)
+})
+
+test('a new move discovered in the final check is reported without applying it', async t => {
+    const root = await datedArchive(t)
+    const src = join(root, '..', 'later')
+    await mkdir(src)
+    await writeFile(join(src, 'notes.txt'), 'notes')
+    await archive(src, root, undefined, { dedup: true })
+    const result = await confirmAfter(root, async () => {
+        await writeFile(join(src, '2023-03-05.txt'), 'notes')
+        await archive(src, root, undefined, { dedup: true })
+    })
+    assert.equal(result.status, 1, result.error + result.output)
+    assert.match(result.output, /Moves completed: 1[\s\S]*MOVE .*notes.txt[\s\S]*Remaining moves: 1/)
+    assert.equal(result.output.match(/yes\/no/g).length, 1)
+    assert.equal(await readFile(join(root, 'unknown/notes.txt'), 'utf8'), 'notes')
+})
+
+test('an incomplete final check returns 2 even after a successful move', async t => {
+    const root = await datedArchive(t)
+    const result = await confirmAfter(root, () => symlink('absent', join(root, 'link.txt')))
+    assert.equal(result.status, 2, result.error + result.output)
+    assert.match(result.output, /Moves completed: 1[\s\S]*unreadable .*link.txt[\s\S]*Verification incomplete/)
 })
 
 test('interrupted relocation needs separate consent and invalidates the preview', async t => {

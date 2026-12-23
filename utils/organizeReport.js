@@ -15,12 +15,13 @@ const reasons = {
     'unknown-date': 'Unknown capture date'
 }
 
-export function printReorganization({ integrity, operations }, dryRun = true) {
+export function printReorganization({ integrity, operations }, mode = 'dry-run') {
     const status = printVerification(integrity)
     const counts = { move: 0, skip: 0, review: 0 }
     let renamed = 0
     for (const item of operations) {
         counts[item.action]++
+        if (mode === 'final' && item.action === 'skip') continue
         if (item.action === 'move') {
             if (item.renamed) renamed++
             console.log('MOVE', label(item.path), '->', label(item.target), '| Group date', item.date,
@@ -29,7 +30,11 @@ export function printReorganization({ integrity, operations }, dryRun = true) {
             console.log(item.action.toUpperCase(), label(item.path), '|', reasons[item.reason])
         }
     }
+    if (mode === 'final') {
+        console.log('Remaining moves:', counts.move, '| Review:', counts.review)
+        return status || (counts.move || counts.review ? 1 : 0)
+    }
     console.log('Moves:', counts.move, '| Renamed:', renamed, '| Skipped:', counts.skip, '| Review:', counts.review)
-    if (dryRun) console.log('Dry run only. No files were changed.')
+    if (mode === 'dry-run') console.log('Dry run only. No files were changed.')
     return status || (counts.review ? 1 : 0)
 }

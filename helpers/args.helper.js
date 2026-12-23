@@ -20,6 +20,7 @@ ${usage}
   --verify       Read all archived files and compare SHA-256 checksums with the journals.
   --audit        Verify files and review duplicates, capture dates and archive folders.
   --organize     Show the plan and apply only MOVE entries after confirmation with yes.
+                 After moves, recheck the entire archive and report remaining work.
   --dry-run      Show planned paths without modifying the archive.
   --help         Show this help.
   --version      Print the version.

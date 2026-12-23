@@ -33,7 +33,14 @@ async function setup(t, extra = false) {
 test('moves originals and duplicates in place, syncs both journals and leaves no repeat work', async t => {
     const { root, src, plan, moves, pending } = await setup(t, true)
     const before = await Promise.all(moves.map(item => lstat(item.path, { bigint: true })))
-    assert.equal(await relocateArchive(plan), 2)
+    let next
+    assert.equal(await relocateArchive(plan, {
+        async afterMoves(count) {
+            assert.equal(count, 2)
+            await assert.rejects(withArchiveLock(root, async () => {}), /locked/)
+            next = await previewReorganization(root)
+        }
+    }), 2)
     for (const [i, item] of moves.entries()) {
         const after = await lstat(item.target, { bigint: true })
         assert.equal(after.ino, before[i].ino)
@@ -42,7 +49,6 @@ test('moves originals and duplicates in place, syncs both journals and leaves no
         await assert.rejects(lstat(item.path), { code: 'ENOENT' })
     }
     await assert.rejects(lstat(pending), { code: 'ENOENT' })
-    const next = await previewReorganization(root)
     assert.deepEqual(next.integrity.missing, [])
     assert.equal(next.integrity.files.length, 3)
     assert.ok(next.integrity.files.every(file => file.status === 'verified'))
