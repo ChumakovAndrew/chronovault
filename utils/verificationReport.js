@@ -1,5 +1,5 @@
 // Escape control characters so a filename or journal error cannot forge extra output lines.
-function label(value) {
+export function label(value) {
     return JSON.stringify(value).replace(/\p{Cf}/gu, '?')
 }
 

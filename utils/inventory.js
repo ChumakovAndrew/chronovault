@@ -102,7 +102,12 @@ async function readMemberDates(file, cache) {
 // Read-only analysis. The caller owns the metadata reader for the entire batch.
 export async function analyzeInventory(roots, options) {
     const inventory = await collectInventory(roots, options)
-    const { groups, failures } = groupByContent(await hashCandidates(inventory, options))
+    return analyzeHashedInventory(await hashCandidates(inventory, options), options)
+}
+
+// Audits already have a SHA-256 for every readable file. Only read metadata here.
+export async function analyzeHashedInventory(inventory, options) {
+    const { groups, failures } = groupByContent(inventory)
     const analyzed = []
     for (const group of groups) {
         const cache = group.members.length > 1 ? new Map() : null
