@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 const usage = `Usage: chronovault -src /photos [-src /camera] [-sources paths.txt] -dest /archive [-dedup | --inspect] [-mount /mnt/backup]
        chronovault --verify -dest /archive
        chronovault --audit -dest /archive
+       chronovault --organize -dest /archive
        chronovault --organize --dry-run -dest /archive`
 
 export const help = `ChronoVault — organize files by date and verify copies with SHA-256.
@@ -18,7 +19,7 @@ ${usage}
   --inspect      Show filesystem and space information without copying or creating directories.
   --verify       Read all archived files and compare SHA-256 checksums with the journals.
   --audit        Verify files and review duplicates, capture dates and archive folders.
-  --organize     Preview date-based archive moves. Requires --dry-run.
+  --organize     Show the plan and apply only MOVE entries after confirmation with yes.
   --dry-run      Show planned paths without modifying the archive.
   --help         Show this help.
   --version      Print the version.
@@ -26,7 +27,8 @@ ${usage}
 Verification and audit require only an existing archive and make no changes.
 Verification exits with 0 on success, 1 for differences, or 2 for an incomplete check.
 Audit also returns 1 for items to review. Missing dates alone are informational.
-Organization preview exits with 0 for a clean plan, 1 for items to review, or 2 for an incomplete check.
+Organization exits with 0 for a clean plan, 1 for items to review, or 2 for an incomplete check or error.
+Applying moves requires /usr/bin/python3 and Linux renameat2 with RENAME_NOREPLACE.
 
 For import or inspection, provide at least one source using -src or -sources and a destination.
 Original files stay in place. Confirm with yes to start copying.`
@@ -35,9 +37,10 @@ export async function getArgs(args) {
     if (args.includes('--organize', 2) || args.includes('--dry-run', 2)) {
         const index = args.indexOf('-dest', 2)
         const dest = args[index + 1]
-        if (args.length !== 6 || index < 0 || !dest?.trim() || dest.startsWith('-') ||
-            !args.includes('--organize', 2) || !args.includes('--dry-run', 2)) throw new Error(usage)
-        return { organize: true, dest }
+        const dryRun = args.includes('--dry-run', 2)
+        if (args.length !== (dryRun ? 6 : 5) || index < 0 || !dest?.trim() || dest.startsWith('-') ||
+            !args.includes('--organize', 2)) throw new Error(usage)
+        return { organize: true, dryRun, dest }
     }
     const mode = args.slice(2).find(arg => arg === '--verify' || arg === '--audit')
     if (mode) {

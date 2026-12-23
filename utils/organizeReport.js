@@ -15,7 +15,7 @@ const reasons = {
     'unknown-date': 'Unknown capture date'
 }
 
-export function printReorganization({ integrity, operations }) {
+export function printReorganization({ integrity, operations }, dryRun = true) {
     const status = printVerification(integrity)
     const counts = { move: 0, skip: 0, review: 0 }
     let renamed = 0
@@ -30,6 +30,6 @@ export function printReorganization({ integrity, operations }) {
         }
     }
     console.log('Moves:', counts.move, '| Renamed:', renamed, '| Skipped:', counts.skip, '| Review:', counts.review)
-    console.log('Dry run only. No files were changed.')
+    if (dryRun) console.log('Dry run only. No files were changed.')
     return status || (counts.review ? 1 : 0)
 }

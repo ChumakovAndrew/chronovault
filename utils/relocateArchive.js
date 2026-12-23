@@ -127,7 +127,7 @@ async function publish(root, { move, file }, recovery, lock, check, signal) {
 }
 
 // Internal executor for an approved preview. No prompt or CLI dispatch in this layer.
-export async function relocateArchive(plan, { signal } = {}) {
+export async function relocateArchive(plan, { signal, recoveryId } = {}) {
     signal?.throwIfAborted()
     const { root, pending } = plan.integrity
     const check = await monitorArchive(root)
@@ -135,13 +135,15 @@ export async function relocateArchive(plan, { signal } = {}) {
     return withArchiveLock(root, async lock => {
         await check()
         const history = await auditJournals(root, { signal })
-        if (!history.archiveId) throw new Error('Missing archive identity')
-        const recovery = await recoveryState(root, history.archiveId)
-        if (recovery.pending?.status === 'moved') {
-            await recoverRelocation(root, history.archiveId, recovery, check)
-            throw new Error('Relocation recovered. Generate a new plan')
+        if (!history.archiveId || history.archiveId !== plan.integrity.journals.archiveId) {
+            throw new Error('Archive identity changed or missing')
         }
-        if (pending || recovery.pending) throw new Error('Archive operation pending')
+        const recovery = await recoveryState(root, history.archiveId)
+        if (pending && recovery.pending?.status === 'moved' && recovery.pending.operationId === recoveryId) {
+            await recoverRelocation(root, history.archiveId, recovery, check)
+            return 0
+        }
+        if (pending || recovery.pending || recoveryId) throw new Error('Pending operation changed. Generate a new plan')
         const moves = prepareMoves(plan, history)
         if (!moves.length) return 0
         await checkGroupSnapshots(plan.integrity.files, moves, signal)

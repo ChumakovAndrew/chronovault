@@ -15,12 +15,12 @@ async function inspect(path) {
     }
 }
 
-// Only one file is in flight. Retain its verified metadata until both logs are durable.
-export async function recoveryState(root, archiveId) {
-    const folder = await directory(join(root, '.archiver', 'temporary'))
+// Read an existing intent without creating directories or processing temporary files.
+export async function readPendingOperation(root, archiveId) {
+    const folder = join(root, '.archiver', 'temporary')
+    if (await realpath(folder) !== folder) throw new Error('Unsafe recovery path')
     const path = join(folder, 'pending.json')
     const stats = await inspect(path)
-    let pending = null
     if (stats) {
         if (!stats.isFile() || stats.nlink !== 1) throw new Error('Unsafe pending.json')
         const raw = JSON.parse(await readFile(path, 'utf8'))
@@ -32,8 +32,16 @@ export async function recoveryState(root, archiveId) {
             (raw.status === 'duplicate') !== raw.target.startsWith('duplicates/'))) {
             throw new Error('Invalid pending.json')
         }
-        pending = decodeRecord(root, archiveId, raw)
+        return decodeRecord(root, archiveId, raw)
     }
+    return null
+}
+
+// Only one file is in flight. Retain its verified metadata until both logs are durable.
+export async function recoveryState(root, archiveId) {
+    const folder = await directory(join(root, '.archiver', 'temporary'))
+    const path = join(folder, 'pending.json')
+    let pending = await readPendingOperation(root, archiveId)
 
     // Ignore user files and temporary names from older versions outside this private folder.
     for (const item of await readdir(folder, { withFileTypes: true })) {

@@ -1,13 +1,17 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { archive } from '../utils/archive.js'
 import { planReorganization } from '../utils/organizePlan.js'
 import { closeMetadataReader } from '../utils/readMetadata.js'
+import { auditJournals } from '../utils/auditJournals.js'
+import { recoveryState } from '../utils/recovery.js'
 
 after(closeMetadataReader)
 
@@ -92,7 +96,7 @@ async function snapshot(root) {
     return tree
 }
 
-test('CLI previews the exact move for a newly dated group twice without writing or prompting', async t => {
+async function datedArchive(t) {
     const { root } = await setup(t)
     const src = join(root, '..', 'phone')
     await mkdir(src)
@@ -101,6 +105,15 @@ test('CLI previews the exact move for a newly dated group twice without writing 
     await writeFile(join(src, '2022-09-04_123.txt'), 'same')
     await archive(src, root, undefined, { dedup: true })
     await rm(src, { recursive: true })
+    return root
+}
+
+function organize(root, input) {
+    return spawnSync(executable, ['--organize', '-dest', root], { input, timeout: 15000, encoding: 'utf8' })
+}
+
+test('CLI previews the exact move for a newly dated group twice without writing or prompting', async t => {
+    const root = await datedArchive(t)
     const before = await snapshot(root)
     await chmod(root, 0o555)
     try {
@@ -117,15 +130,96 @@ test('CLI previews the exact move for a newly dated group twice without writing 
     }
 })
 
-test('CLI refuses write mode and mixed modes, and never plans unverified files', async t => {
+test('CLI refuses mixed modes and never applies an incomplete plan', async t => {
     const { root } = await setup(t)
     await writeFile(join(root, 'manual.txt'), 'same')
-    for (const flags of [['--organize'], ['--dry-run'], ['--audit', '--organize', '--dry-run']]) {
+    for (const flags of [['--organize', '--organize'], ['--dry-run'], ['--audit', '--organize', '--dry-run']]) {
         assert.match(cli(...flags, '-dest', root).stderr, /Usage: chronovault/)
     }
     const result = cli('--organize', '--dry-run', '-dest', root)
     assert.equal(result.status, 2)
     assert.match(result.stdout, /REVIEW .*unverified/)
     assert.match(result.stdout, /Moves: 0/)
+    const apply = organize(root, 'yes\n')
+    assert.equal(apply.status, 2)
+    assert.doesNotMatch(apply.stdout, /yes\/no/)
     assert.deepEqual(await readdir(root), ['manual.txt'])
+})
+
+test('decline, invalid input and EOF keep all files and journals intact', async t => {
+    const root = await datedArchive(t)
+    const before = await snapshot(root)
+    for (const input of ['no\n', 'y\n', '']) {
+        const result = organize(root, input)
+        assert.equal(result.status, 0, result.stderr + result.stdout)
+        assert.match(result.stdout, /MOVE .*family.txt[\s\S]*yes\/no[\s\S]*cancelled/)
+        assert.doesNotMatch(result.stdout, /Dry run only/)
+        assert.deepEqual(await snapshot(root), before)
+    }
+})
+
+test('confirmation applies only the displayed moves and the next run needs no confirmation', async t => {
+    const root = await datedArchive(t)
+    const manual = join(root, 'manual.txt')
+    await writeFile(manual, 'unregistered')
+    const preview = cli('--organize', '--dry-run', '-dest', root)
+    const result = organize(root, 'yes\n')
+    assert.equal(result.status, 1, result.stderr + result.stdout)
+    assert.equal(result.stdout.match(/^MOVE .*/m)[0], preview.stdout.match(/^MOVE .*/m)[0])
+    assert.match(result.stdout, /REVIEW .*manual.txt/)
+    assert.match(result.stdout, /Moves completed: 1/)
+    assert.equal(await readFile(manual, 'utf8'), 'unregistered')
+    assert.equal(await readFile(join(root, '2022/09/family.txt'), 'utf8'), 'same')
+    await assert.rejects(readFile(join(root, 'unknown/family.txt')), { code: 'ENOENT' })
+    await rm(manual)
+    const repeat = organize(root, '')
+    assert.equal(repeat.status, 0, repeat.stderr)
+    assert.match(repeat.stdout, /No moves to apply/)
+    assert.doesNotMatch(repeat.stdout, /yes\/no/)
+    assert.equal(cli('--verify', '-dest', root).status, 0)
+})
+
+test('a target created while waiting for confirmation is preserved', async t => {
+    const root = await datedArchive(t)
+    const child = spawn(executable, ['--organize', '-dest', root], { timeout: 15000 })
+    const closed = once(child, 'close')
+    let output = ''
+    let error = ''
+    child.stderr.on('data', chunk => { error += chunk })
+    const folder = join(root, '2022/09')
+    const target = join(folder, 'family.txt')
+    for await (const chunk of child.stdout) {
+        output += chunk
+        if (output.includes('yes/no') && !child.stdin.writableEnded) {
+            await mkdir(folder, { recursive: true })
+            await writeFile(target, 'other')
+            child.stdin.end('yes\n')
+        }
+    }
+    assert.deepEqual(await closed, [2, null])
+    assert.match(error, /already exists/)
+    assert.equal(await readFile(target, 'utf8'), 'other')
+    assert.equal(await readFile(join(root, 'unknown/family.txt'), 'utf8'), 'same')
+})
+
+test('interrupted relocation needs separate consent and invalidates the preview', async t => {
+    const root = await datedArchive(t)
+    const { manifest, archiveId } = await auditJournals(root)
+    const previousTarget = join(root, 'unknown/family.txt')
+    const entry = manifest.entries.get(previousTarget)
+    const target = join(root, '2022/09/family.txt')
+    await mkdir(join(root, '2022/09'), { recursive: true })
+    const recovery = await recoveryState(root, archiveId)
+    await recovery.prepare({ status: 'moved', operationId: randomUUID(), reason: 'group-date',
+        movedAt: new Date().toISOString(), previousTarget, target, bytes: Number(entry.bytes), sha256: entry.sha256 })
+    await rename(previousTarget, target)
+    const before = await snapshot(root)
+    const decline = organize(root, 'no\n')
+    assert.match(decline.stdout, /Recovery cancelled/)
+    assert.deepEqual(await snapshot(root), before)
+    const accept = organize(root, 'yes\n')
+    assert.equal(accept.status, 2, accept.stderr)
+    assert.match(accept.stdout, /Relocation reconciled/)
+    assert.doesNotMatch(accept.stdout, /Moves completed/)
+    assert.equal(cli('--verify', '-dest', root).status, 0)
 })
