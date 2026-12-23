@@ -7,7 +7,9 @@ import { crc32 } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { exiftool } from 'exiftool-vendored'
 import { readMetadata, closeMetadataReader } from '../utils/readMetadata.js'
-import { collectCaptureDates, preferredCaptureDates, resolveCaptureDate } from '../helpers/resolveCaptureDate.js'
+import {
+    collectCaptureDates, genericDateFromFilename, preferredCaptureDates, resolveCaptureDate
+} from '../helpers/resolveCaptureDate.js'
 import { describeGroupDate } from '../helpers/resolveGroupDate.js'
 import { checksum } from '../utils/checksum.js'
 import { analyzeInventory } from '../utils/inventory.js'
@@ -304,6 +306,23 @@ test('PNG retains GNOME wall time across midnight, noon and seasonal offsets', (
         'EXIF:DateTimeOriginal': '2022:03:04 12:00:00',
         'PNG:CreationTime': '2020:01:01 12:00:00'
     }).source, 'EXIF:DateTimeOriginal')
+})
+
+test('finds a separated calendar date in an arbitrary basename', () => {
+    for (const name of ['Відпочинок_2024-07-15.jpg', 'Birthday 15.07.2024.jpg',
+        'Київ_2024_07_15_edited.jpg', 'family 2024.07.15.jpg', 'Документ від 15-07-2024.pdf']) {
+        assert.equal(genericDateFromFilename(name), '2024-07-15', name)
+    }
+    assert.equal(genericDateFromFilename('/2020-01-01/album (29.02.2024).png'), '2024-02-29')
+    assert.equal(genericDateFromFilename('2024-07-15 copy 15.07.2024.png'), '2024-07-15')
+})
+
+test('generic date search rejects ambiguous, invalid, partial or conflicting dates', () => {
+    for (const name of ['photo_03-04-2024.jpg', '2020-01-01_2024-01-01.zip', '2020-01-15-2024.txt',
+        'photo_2024-02-31.jpg', '29.02.2023.png', 'photo_2024.jpg', 'report20240101.txt',
+        'id_12024-07-15.txt', 'id_2024-07-159.txt', '2024-07_15.jpg', '/2024-07-15/photo.jpg']) {
+        assert.equal(genericDateFromFilename(name), null, name)
+    }
 })
 
 test('Telegram photo and thumbnail names supply local dates without overriding EXIF', () => {

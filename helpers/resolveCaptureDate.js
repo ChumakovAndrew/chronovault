@@ -69,6 +69,23 @@ function validDate(date, time) {
         check.toISOString().startsWith(local)
 }
 
+// Search only the basename. Look ahead so overlapping dates are checked too.
+export function genericDateFromFilename(path) {
+    const { name } = parse(path)
+    const pattern = /(?<!\d)(?=(\d{4}|\d{2})([._-])(\d{2})\2(\d{4}|\d{2})(?!\d))/g
+    let found = null
+    for (const [, first, , month, last] of name.matchAll(pattern)) {
+        if (first.length === last.length) continue
+        const [year, day] = first.length === 4 ? [first, last] : [last, first]
+        // A trailing year can mean DD-MM-YYYY or MM-DD-YYYY.
+        if (last.length === 4 && Number(day) <= 12 && day !== month) return null
+        const date = [year, month, day].join('-')
+        if (!validDate(date) || (found && found !== date)) return null
+        found = date
+    }
+    return found
+}
+
 export function dateFromFilename(path) {
     const { name, ext } = parse(path)
     // Only interpret a complete numeric media basename as Unix seconds, in UTC.
