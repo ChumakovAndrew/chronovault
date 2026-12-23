@@ -102,7 +102,12 @@ async function readMemberDates(file, cache) {
 // Read-only analysis. The caller owns the metadata reader for the entire batch.
 export async function analyzeInventory(roots, options) {
     const inventory = await collectInventory(roots, options)
-    const { groups, failures } = groupByContent(await hashCandidates(inventory, options))
+    return analyzeHashedInventory(await hashCandidates(inventory, options), options)
+}
+
+// Audits already have a SHA-256 for every readable file. Only read metadata here.
+export async function analyzeHashedInventory(inventory, options) {
+    const { groups, failures } = groupByContent(inventory)
     const analyzed = []
     for (const group of groups) {
         const cache = group.members.length > 1 ? new Map() : null
@@ -116,13 +121,23 @@ export async function analyzeInventory(roots, options) {
     return { groups: analyzed, failures }
 }
 
+export function createInventoryEntry(root, archive) {
+    const duplicates = archive && join(root, 'duplicates') + sep
+    return (path, stats) => {
+        if (!stats.isFile()) throw new Error('Expected a regular file')
+        const { dev, ino, size, mtimeNs, ctimeNs } = stats
+        const origin = !archive ? 'source' : path.startsWith(duplicates) ? 'duplicate' : 'archive'
+        return { path, root, origin, dev, ino, size, mtimeNs, ctimeNs }
+    }
+}
+
 // Use resolved, non-overlapping roots from resolveArchivePaths. Never create the archive.
 export async function collectInventory({ sources, dest, failures = [] }, { check, signal }) {
     const files = []
     const errors = [...failures]
-    const duplicates = join(dest, 'duplicates') + sep
 
     async function collect(root, archive) {
+        const entryFor = createInventoryEntry(root, archive)
         const verify = () => check(archive ? undefined : root)
         function report(path, error) {
             // An incomplete archive could hide existing copies.
@@ -137,10 +152,7 @@ export async function collectInventory({ sources, dest, failures = [] }, { check
             async onFile(path) {
                 try {
                     const stats = await lstat(path, { bigint: true })
-                    if (!stats.isFile()) throw new Error('Expected a regular file')
-                    const { dev, ino, size, mtimeNs, ctimeNs } = stats
-                    const origin = archive ? (path.startsWith(duplicates) ? 'duplicate' : 'archive') : 'source'
-                    files.push({ path, root, origin, dev, ino, size, mtimeNs, ctimeNs })
+                    files.push(entryFor(path, stats))
                 } catch (error) {
                     rethrowStorageError(error)
                     await verify()

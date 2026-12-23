@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { auditJournals } from '../utils/auditJournals.js'
 import { archive } from '../utils/archive.js'
 import { archiveIdentity, decodeRecord, encodeRecord } from '../utils/archivePaths.js'
 import { createDuplicateIndex } from '../utils/duplicateIndex.js'
@@ -23,54 +24,45 @@ async function setup(t) {
 const run = (source, dest) => archive(source, dest, undefined, { dedup: true })
 const read = path => readFile(path, 'utf8')
 
-for (const legacy of [false, true]) {
-    test('move and rerun with ' + (legacy ? 'v1 absolute' : 'portable') + ' journal paths', async t => {
-        const { dir, src, dest } = await setup(t)
-        await writeFile(join(src, 'a.txt'), 'same')
-        await writeFile(join(src, 'b.txt'), 'same')
-        assert.equal((await run(src, dest)).duplicates, 1)
-        const id = await archiveIdentity(dest)
-        assert.match(id, /^[a-f0-9-]{36}$/)
-        for (const name of ['manifest.jsonl', 'duplicates.jsonl']) {
-            const path = join(dest, name)
-            const [header, ...rows] = (await read(path)).trim().split('\n').map(JSON.parse)
-            for (const row of rows) {
-                assert.equal(row.archiveId, id)
-                assert.ok((row.source ?? row.duplicateSource).startsWith(src))
-                for (const key of ['target', 'originalTarget', 'duplicateTarget']) {
-                    if (!row[key]) continue
-                    assert.match(row[key], /^(duplicates\/)?unknown\/[ab]\.txt$/)
-                    row[key] = join(dest, row[key])
-                }
-                delete row.archiveId
+test('move and rerun with portable journal paths', async t => {
+    const { dir, src, dest } = await setup(t)
+    await writeFile(join(src, 'a.txt'), 'same')
+    await writeFile(join(src, 'b.txt'), 'same')
+    assert.equal((await run(src, dest)).duplicates, 1)
+    const id = await archiveIdentity(dest)
+    assert.match(id, /^[a-f0-9-]{36}$/)
+    for (const name of ['manifest.jsonl', 'duplicates.jsonl']) {
+        const [, ...rows] = (await read(join(dest, name))).trim().split('\n').map(JSON.parse)
+        for (const row of rows) {
+            assert.equal(row.archiveId, id)
+            assert.ok((row.source ?? row.duplicateSource).startsWith(src))
+            for (const key of ['target', 'originalTarget', 'duplicateTarget']) {
+                if (row[key]) assert.match(row[key], /^(duplicates\/)?unknown\/[ab]\.txt$/)
             }
-            if (legacy) await writeFile(path, [header, ...rows].map(v => JSON.stringify(v)).join('\n') + '\n')
         }
-        if (legacy) await rm(join(dest, '.archiver'), { recursive: true })
-        const before = await read(join(dest, 'manifest.jsonl'))
-        const report = await read(join(dest, 'duplicates.jsonl'))
-        const moved = join(dir, 'новый диск')
-        await rename(dest, moved)
-        const totals = await run(src, moved)
-        assert.equal(totals.skipped, 2)
-        assert.equal(totals.copied + totals.duplicates + totals.failed, 0)
-        const currentId = await archiveIdentity(moved)
-        if (!legacy) assert.equal(currentId, id)
-        const manifest = await read(join(moved, 'manifest.jsonl'))
-        assert.ok(manifest.startsWith(before))
-        assert.equal(JSON.parse(manifest.trim().split('\n').at(-1)).archiveId, currentId)
-        assert.equal(await read(join(moved, 'duplicates.jsonl')), report)
-        assert.equal((await readdir(join(moved, 'duplicates', 'unknown'))).length, 1)
-    })
-}
-
-test('legacy capture dates and unlogged main files relocate with the duplicate report', () => {
-    const row = decodeRecord('/new', null, {
-        originalTarget: '/old/raw/name.jpg', duplicateTarget: '/old/duplicates/2024/02/file.jpg'
-    })
-    assert.equal(row.originalTarget, '/new/raw/name.jpg')
-    assert.equal(row.duplicateTarget, '/new/duplicates/2024/02/file.jpg')
-    assert.equal(decodeRecord('/new', null, { target: '/old/2024/02/name.jpg' }).target, '/new/2024/02/name.jpg')
+    }
+    const before = await read(join(dest, 'manifest.jsonl'))
+    const report = await read(join(dest, 'duplicates.jsonl'))
+    const moved = join(dir, 'новий диск')
+    await rename(dest, moved)
+    const totals = await run(src, moved)
+    assert.equal(totals.skipped, 2)
+    assert.equal(totals.copied + totals.duplicates + totals.failed, 0)
+    assert.equal(await archiveIdentity(moved), id)
+    const manifest = await read(join(moved, 'manifest.jsonl'))
+    assert.ok(manifest.startsWith(before))
+    assert.equal(JSON.parse(manifest.trim().split('\n').at(-1)).archiveId, id)
+    assert.equal(await read(join(moved, 'duplicates.jsonl')), report)
+    assert.equal((await readdir(join(moved, 'duplicates', 'unknown'))).length, 1)
+    const audit = await auditJournals(moved)
+    assert.equal(audit.manifest.status, 'ok')
+    assert.equal(audit.duplicates.status, 'ok')
+    assert.equal(audit.manifest.entries.size, 2)
+    assert.equal(audit.duplicates.entries.size, 1)
+    const [copy] = audit.duplicates.entries.values()
+    assert.deepEqual(audit.manifest.entries.get(copy.path), copy)
+    assert.ok(audit.manifest.entries.has(copy.originalTarget))
+    assert.deepEqual(audit.conflicts, [])
 })
 
 test('rejects escaping names, foreign records and linked metadata directories', async t => {

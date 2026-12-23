@@ -1,5 +1,4 @@
-import { dirname, join, relative } from 'node:path'
-import { captureDirectoryParts } from '../helpers/resolveCaptureDate.js'
+import { archiveDateFolder } from '../helpers/archiveDateFolder.js'
 import { describeGroupDate } from '../helpers/resolveGroupDate.js'
 import { planOperations } from './planOperations.js'
 import { planSpace } from './planSpace.js'
@@ -15,18 +14,11 @@ function reviewDates(groups, warnings, recommendations) {
                 warnings.push({ code, paths, ...describeGroupDate(members) })
             }
         }
-        const parts = capture.date && captureDirectoryParts(capture)
         for (const file of members) {
             if (file.warning) warnings.push({ code: 'metadata-warning', path: file.path, message: file.warning })
             if (!capture.date || file.origin === 'source') continue
-            const base = file.origin === 'duplicate' ? join(file.root, 'duplicates') : file.root
-            const current = dirname(file.path)
-            // Leave custom archive layouts alone. Suggestions never reserve or move a file.
-            if (!/^(?:unknown|\d{4}\/(?:0[1-9]|1[0-2]))$/.test(relative(base, current))) continue
-            const folder = join(base, ...parts)
-            if (current !== folder) {
-                recommendations.push({ code: 'review-date-folder', path: file.path, folder, date: capture.date })
-            }
+            const suggestion = archiveDateFolder(file, capture)
+            if (suggestion?.folder) recommendations.push(suggestion)
         }
     }
 }

@@ -89,14 +89,11 @@ test('rejects changed snapshots and never skips stale content or a hard link to 
     assert.equal((await planSkips(dest, await inventory(sources, dest), options)).size, 0)
 })
 
-test('reads relocated legacy history without creating metadata or repairing a damaged journal', async t => {
+test('reads relocated portable history without creating metadata or repairing a damaged journal', async t => {
     const { sources, dest } = await setup(t)
     await archive(sources, dest)
     const path = join(dest, 'manifest.jsonl')
-    const [header, row] = (await readFile(path, 'utf8')).trim().split('\n').map(JSON.parse)
-    delete row.archiveId
-    row.target = join(dest, row.target)
-    await writeFile(path, [header, row].map(item => JSON.stringify(item)).join('\n') + '\n')
+    const [, row] = (await readFile(path, 'utf8')).trim().split('\n').map(JSON.parse)
     await rm(join(dest, '.archiver'), { recursive: true })
     const moved = dest + '-moved'
     await rename(dest, moved)

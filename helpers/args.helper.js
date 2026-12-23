@@ -1,7 +1,9 @@
 import { open } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
-const usage = 'Usage: chronovault -src /photos [-src /camera] [-sources paths.txt] -dest /archive [-dedup | --inspect] [-mount /mnt/backup]'
+const usage = `Usage: chronovault -src /photos [-src /camera] [-sources paths.txt] -dest /archive [-dedup | --inspect] [-mount /mnt/backup]
+       chronovault --verify -dest /archive
+       chronovault --audit -dest /archive`
 
 export const help = `ChronoVault — organize files by date and verify copies with SHA-256.
 
@@ -13,13 +15,26 @@ ${usage}
   -dedup         Copy duplicates to duplicates/.
   -mount DIR     Require a mounted filesystem at DIR (repeatable).
   --inspect      Show filesystem and space information without copying or creating directories.
+  --verify       Read all archived files and compare SHA-256 checksums with the journals.
+  --audit        Verify files and review duplicates, capture dates and archive folders.
   --help         Show this help.
   --version      Print the version.
 
-Provide at least one source using -src or -sources and a destination.
+Verification and audit require only an existing archive and make no changes.
+Verification exits with 0 on success, 1 for differences, or 2 for an incomplete check.
+Audit also returns 1 for items to review. Missing dates alone are informational.
+
+For import or inspection, provide at least one source using -src or -sources and a destination.
 Original files stay in place. Confirm with yes to start copying.`
 
 export async function getArgs(args) {
+    const mode = args.slice(2).find(arg => arg === '--verify' || arg === '--audit')
+    if (mode) {
+        const index = args[2] === mode ? 3 : 2
+        const dest = args[index + 1]
+        if (args.length !== 5 || args[index] !== '-dest' || !dest?.trim() || dest.startsWith('-')) throw new Error(usage)
+        return mode === '--audit' ? { audit: true, dest } : { verify: true, dest }
+    }
     const sources = []
     const mounts = []
     let dest

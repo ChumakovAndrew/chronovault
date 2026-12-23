@@ -21,7 +21,7 @@ export function isArchiveEntry(entry, atRoot, includeDuplicates = false) {
 }
 
 // If a transfer omitted hidden files, do not assign a new ID to existing records.
-async function journalIdentity(root, signal) {
+async function journalIdentity(root, signal, beforeWrite = false) {
     let id
     for (const name of ['manifest.jsonl', 'duplicates.jsonl']) {
         const path = join(root, name)
@@ -42,7 +42,12 @@ async function journalIdentity(root, signal) {
                 } catch {
                     continue
                 }
-                if (row?.archiveId == null) continue
+                if (row?.archiveId == null) {
+                    if (beforeWrite && (row?.status || row?.duplicateTarget || row?.target)) {
+                        throw new Error('Missing archive ID in journal')
+                    }
+                    continue
+                }
                 if (typeof row.archiveId !== 'string' || !uuid.test(row.archiveId) || (id && row.archiveId !== id)) {
                     throw new Error('Mismatched archive IDs')
                 }
@@ -91,7 +96,7 @@ export async function archiveIdentity(root) {
     const path = join(await archiveDirectory(root), 'archive.json')
     const existing = await storedIdentity(path)
     if (existing) return existing
-    const id = await journalIdentity(root) ?? randomUUID()
+    const id = await journalIdentity(root, undefined, true) ?? randomUUID()
     await writeNew(path, JSON.stringify({ version: 2, id }) + '\n')
     await syncDirectory(dirname(path))
     return id
@@ -114,31 +119,23 @@ export function encodeRecord(root, archiveId, record) {
     return JSON.stringify(row) + '\n'
 }
 
-// Version 1 wrote absolute paths. Only infer the old root from layouts generated
-// by the archiver, never by searching for an arbitrary basename on disk.
-function legacyRoot(row, root) {
-    const path = row.duplicateTarget ?? row.target
-    if (!isAbsolute(path)) return root
-    const suffix = row.duplicateTarget
-        ? /\/duplicates\/(?:unknown|\d{4}\/(?:0[1-9]|1[0-2]))\/[^/]+$/
-        : /\/(?:unknown|\d{4}\/(?:0[1-9]|1[0-2]))\/[^/]+$/
-    const match = suffix.exec(path)
-    return match ? path.slice(0, match.index) || sep : root
+export function validateJournalRecord(archiveId, record) {
+    if (!archiveId || !record.archiveId) throw new Error('Missing archive ID in journal')
+    if (record.archiveId !== archiveId) throw new Error('Journal belongs to another archive')
+    for (const key of targetFields) {
+        const path = record[key]
+        if (path == null) continue
+        if (typeof path !== 'string' || isAbsolute(path)) throw new Error('Expected a relative path in the journal')
+        checked(path)
+    }
 }
 
 // Decoded names are lookup keys only. Files are opened using scanned/generated paths.
 export function decodeRecord(root, archiveId, record) {
-    if (record.archiveId != null && archiveId && record.archiveId !== archiveId) {
-        throw new Error('Journal belongs to another archive')
-    }
-    const base = record.archiveId ? root : legacyRoot(record, root)
+    validateJournalRecord(archiveId, record)
     const row = { ...record }
     for (const key of targetFields) {
-        const path = row[key]
-        if (path == null) continue
-        if (isAbsolute(path) && record.archiveId) throw new Error('Expected a relative path in the journal')
-        if (path.split(sep).includes('..')) throw new Error('Invalid journal path: ' + path)
-        row[key] = join(root, checked(isAbsolute(path) ? relative(base, path) : path))
+        if (row[key] != null) row[key] = join(root, row[key])
     }
     return row
 }
