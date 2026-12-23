@@ -39,6 +39,12 @@ export function findMountPoint(path, mountinfo) {
     return closestMount(resolve(path), mountPoints(mountinfo))
 }
 
+// Capture mount boundaries once for the read-only reorganization pass.
+export async function archiveMountLookup() {
+    const mounts = mountPoints(await readFile('/proc/self/mountinfo', 'utf8'))
+    return path => closestMount(path, mounts)
+}
+
 // deviceId is the filesystem's major:minor, not a physical drive identifier.
 export function inspectMount(path, mountinfo) {
     return mountDetails(path, mountPoints(mountinfo))

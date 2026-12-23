@@ -7,9 +7,13 @@ import { archive, resolveArchivePaths } from './utils/archive.js'
 import { inspectStorage } from './utils/storage.js'
 import { closeMetadataReader } from './utils/readMetadata.js'
 import { auditIntegrity } from './utils/auditIntegrity.js'
-import { printVerification } from './utils/verificationReport.js'
+import { label, printVerification } from './utils/verificationReport.js'
+import { readPendingOperation } from './utils/recovery.js'
 import { auditArchive } from './utils/archiveAudit.js'
 import { printAudit } from './utils/auditReport.js'
+import { previewReorganization } from './utils/organizePlan.js'
+import { printReorganization } from './utils/organizeReport.js'
+import { relocateArchive } from './utils/relocateArchive.js'
 
 function printStorage(label, report) {
     console.log(label + ':', report.path)
@@ -83,7 +87,8 @@ function printTopology({ sources, destination, topology }) {
 }
 
 async function run() {
-    const auditing = process.argv.includes('--audit', 2)
+    const organizing = process.argv.includes('--organize', 2) || process.argv.includes('--dry-run', 2)
+    const auditing = process.argv.includes('--audit', 2) || organizing
     const verifying = auditing || process.argv.includes('--verify', 2)
     const stop = new AbortController()
     const progress = createProgress()
@@ -91,12 +96,27 @@ async function run() {
         if (stop.signal.aborted) return
         progress?.clear()
         process.exitCode = signal === 'SIGINT' ? 130 : 143
-        if (verifying) console.error(auditing ? 'Audit interrupted.' : 'Verification interrupted.')
+        if (organizing) console.error('Stopping reorganization. Wait for any active operation to finish.')
+        else if (verifying) console.error(auditing ? 'Audit interrupted.' : 'Verification interrupted.')
         else console.error('Stopping after the current operation. Wait for the journals to close.')
         stop.abort()
     }
     process.on('SIGINT', interrupt)
     process.on('SIGTERM', interrupt)
+
+    async function askYes(prompt) {
+        stop.signal.throwIfAborted()
+        const rl = createInterface({ input: process.stdin, output: process.stdout })
+        rl.on('SIGINT', () => interrupt('SIGINT'))
+        try {
+            const closed = new Promise(resolve => rl.once('close', () => resolve('')))
+            const answer = await Promise.race([rl.question(prompt, { signal: stop.signal }), closed])
+            stop.signal.throwIfAborted()
+            return answer.trim().toLowerCase() === 'yes'
+        } finally {
+            rl.close()
+        }
+    }
 
     async function confirm({ sources, dest, omitted, dedup, free, plan }) {
         console.log('Sources (' + sources.length + ')')
@@ -110,18 +130,61 @@ async function run() {
         console.log('Import mode: sequential copy with SHA-256 verification. Originals stay in place.')
         if (omitted) console.log('Skipped duplicate and nested paths:', omitted)
         if (dedup) console.log('Duplicates will be copied to duplicates/')
-        const rl = createInterface({ input: process.stdin, output: process.stdout })
-        rl.on('SIGINT', () => interrupt('SIGINT'))
-        try {
-            const answer = await rl.question('Copy to ' + dest + '? (yes/no) ', { signal: stop.signal })
-            return answer.trim().toLowerCase() === 'yes'
-        } finally {
-            rl.close()
+        return askYes('Copy to ' + dest + '? (yes/no) ')
+    }
+
+    async function organizeArchive(dest, dryRun) {
+        const options = { signal: stop.signal }
+        console.log(dryRun ? 'Previewing archive reorganization (dry run)...' : 'Preparing archive reorganization...')
+        const plan = await previewReorganization(dest, options)
+        stop.signal.throwIfAborted()
+        process.exitCode = printReorganization(plan, dryRun ? 'dry-run' : 'preview')
+        if (dryRun) return
+        if (plan.integrity.pending) {
+            const { root, journals } = plan.integrity
+            const pending = await readPendingOperation(root, journals.archiveId)
+            if (!pending) throw new Error('Pending operation changed. Generate a new plan')
+            if (pending.status !== 'moved') throw new Error('An import is pending. Resume the import first.')
+            console.log('Interrupted move:', label(pending.previousTarget), '->', label(pending.target))
+            if (await askYes('Reconcile this interrupted move only? (yes/no) ')) {
+                await relocateArchive(plan, { ...options, recoveryId: pending.operationId })
+                console.log('Relocation reconciled. Run --organize again for a fresh plan.')
+            } else console.log('Recovery cancelled. No files were changed.')
+            return
         }
+        if (process.exitCode === 2) {
+            console.error('Verification incomplete. No moves applied.')
+            return
+        }
+        const count = plan.operations.filter(item => item.action === 'move').length
+        if (!count) {
+            console.log('No moves to apply.')
+            return
+        }
+        if (!await askYes('Apply ' + count + ' planned move(s) to this archive? (yes/no) ')) {
+            console.log('Reorganization cancelled. No files were changed.')
+            return
+        }
+        await relocateArchive(plan, {
+            ...options,
+            async afterMoves(moved) {
+                console.log('Moves completed:', moved)
+                console.log('Rechecking the entire archive (SHA-256, journals and folders)...')
+                const remaining = await previewReorganization(dest, options)
+                stop.signal.throwIfAborted()
+                if (remaining.integrity.journals.archiveId !== plan.integrity.journals.archiveId) {
+                    throw new Error('Archive identity changed during final check')
+                }
+                process.exitCode = printReorganization(remaining, 'final')
+            }
+        })
     }
 
     try {
-        const { sources, dest, dedup, mounts, inspect, verify, audit } = await getArgs(process.argv)
+        const { sources, dest, dedup, mounts, inspect, verify, audit, organize, dryRun } = await getArgs(process.argv)
+        if (organize) {
+            return await organizeArchive(dest, dryRun)
+        }
         if (audit) {
             console.log('Auditing SHA-256 checksums, duplicates, capture dates and folders...')
             const result = await auditArchive(dest, { signal: stop.signal })

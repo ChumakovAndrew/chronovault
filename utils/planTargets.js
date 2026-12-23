@@ -5,7 +5,7 @@ import { targetName } from './archivePaths.js'
 import { planHistory } from './planSkips.js'
 
 // Inventory excludes symlinks and directories, but their names are still occupied.
-async function occupiedNames(dest, folder) {
+export async function occupiedNames(dest, folder) {
     let current = dest
     for (const part of ['', ...relative(dest, folder).split(sep)]) {
         current = join(current, part)
@@ -13,12 +13,12 @@ async function occupiedNames(dest, folder) {
             if (error.code !== 'ENOENT') throw error
         })
         if (!stats) return new Set()
-        if (!stats.isDirectory()) throw new Error('Unsafe directory ' + current)
+        if (!stats.isDirectory()) throw Object.assign(new Error('Unsafe directory ' + current), { code: 'ENOTDIR' })
     }
     return new Set(await readdir(folder))
 }
 
-function reserve(folder, files, occupied, owners, targets) {
+export function reserveNames(folder, files, occupied, owners, targets) {
     const pending = new Map()
     // Give original names priority over generated suffixes.
     for (const { path } of files) {
@@ -85,7 +85,7 @@ export async function planTargets(roots, groups, options) {
     for (const folder of [...folders.keys()].sort()) {
         options.signal?.throwIfAborted()
         await options.check()
-        reserve(folder, folders.get(folder), await occupiedNames(dest, folder), owners, targets)
+        reserveNames(folder, folders.get(folder), await occupiedNames(dest, folder), owners, targets)
     }
     await options.check()
     options.signal?.throwIfAborted()

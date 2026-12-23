@@ -23,7 +23,7 @@ export async function withArchiveLock(root, run) {
         if (result.error) throw result.error
         if (result.status === busy) throw new Error('Archive is locked by another process: ' + root)
         if (result.status !== 0) throw new Error('Failed to lock archive: ' + (result.stderr || result.signal))
-        return await run()
+        return await run(lock.fd)
     } finally {
         // Never unlink the file: competing writers must lock the same inode.
         await lock.close()

@@ -32,6 +32,7 @@ async function* scan(file, name, header, state, rewrite = false) {
             return false
         }
         validateJournalRecord(state.archiveId, row)
+        if (row.status === 'moved') state.hasMoves = true
         if (state.operationId && row.operationId === state.operationId) state.logged = true
         state.visit?.(row, lineNumber)
         return true
@@ -112,5 +113,5 @@ export async function openJournal(root, name, format, archiveId, operationId) {
         await input.close()
     }
     const file = await open(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW)
-    return { file, logged: state.logged }
+    return { file, logged: state.logged, hasMoves: Boolean(state.hasMoves) }
 }
